@@ -204,5 +204,35 @@ class MappingImportTest(unittest.TestCase):
         self.assertEqual(epc_n["B144"], 3)
 
 
+    def test_preview_lists_every_unused_and_duplicate_tag(self):
+        from app.api.mappings import _tag_preview
+
+        pos = _xlsx(
+            [
+                ["生产线", "生产线ID", "工序", "工序ID", "区域", "区域ID", "蓝牙标签编号"],
+                ["1#产线", "ZCX_1", "蒸养", "GX_1", "蒸养区", "QY_1", "B1"],
+                ["", "", "", "", "", "", "B1"],
+                ["", "", "", "", "养护区", "QY_2", "B2"],
+            ]
+        )
+        no = _xlsx(
+            [
+                ["No.", "EPC"],
+                ["B1", "E2806894000040E1ECCC8C01"],
+                ["B9", "E2806894000040E1ECCC8C02"],
+                ["B10", "E2806894000040E1ECCC8C03"],
+            ]
+        )
+        preview = _tag_preview(pos, no)
+        unused = [c.detail for c in preview.checks if c.title == "蓝牙标签编号未使用"]
+        dup = [c.detail for c in preview.checks if c.title == "蓝牙标签编号重复"]
+        self.assertTrue(any("B2" in item and "没有对应" for item in unused))
+        self.assertTrue(any("B9" in item for item in unused))
+        self.assertTrue(any("B10" in item for item in unused))
+        self.assertEqual(len(dup), 1)
+        self.assertIn("B1", dup[0])
+        self.assertFalse(preview.ok)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,9 +9,11 @@ from app.engine.mqtt_codec import parse_mqtt_payload
 from app.engine.mqtt_history import filter_project_messages
 from datetime import datetime, timezone
 
+from app.engine.mqtt_client import resolved_mqtt_client_id
 from app.engine.mqtt_ingest import (
     build_dev_index,
     invalidate_dev_index,
+    is_repeat_delivery,
     list_mqtt_events,
     persist_mqtt_event,
     project_dev_keys,
@@ -159,6 +161,32 @@ class MqttProjectMapTests(unittest.TestCase):
         ]
         matched = filter_project_messages(messages, keys)
         self.assertEqual([m["dev"] for m in matched], ["HN-24"])
+        self.assertFalse(matched[0]["retain"])
+
+    def test_filter_keeps_retain_flag(self):
+        hn = self.db.query(Project).filter_by(pid="HN").one()
+        keys = project_dev_keys(hn)
+        messages = [
+            ("dev/coo/HN-24", json.dumps({"dev": "HN-24", "hex": SAMPLE_HEX}), True),
+        ]
+        matched = filter_project_messages(messages, keys)
+        self.assertTrue(matched[0]["retain"])
+
+
+class ClientIdTests(unittest.TestCase):
+    def test_default_id_is_split_by_machine(self):
+        self.assertEqual(resolved_mqtt_client_id("trolley-tracking", "cloud-1"), "trolley-tracking-cloud-1")
+        self.assertEqual(resolved_mqtt_client_id("", "PC 01"), "trolley-tracking-PC-01")
+        self.assertEqual(resolved_mqtt_client_id("trolley-cloud", "cloud-1"), "trolley-cloud")
+
+
+class RepeatDeliveryTests(unittest.TestCase):
+    def test_same_retained_or_dup_hex_is_not_a_new_upload(self):
+        self.assertFalse(is_repeat_delivery(False, False, "AA", "AA"))
+        self.assertFalse(is_repeat_delivery(True, False, None, "AA"))
+        self.assertFalse(is_repeat_delivery(True, False, "AA", "BB"))
+        self.assertTrue(is_repeat_delivery(True, False, "AA", "AA"))
+        self.assertTrue(is_repeat_delivery(False, True, "AA", "AA"))
 
 
 if __name__ == "__main__":

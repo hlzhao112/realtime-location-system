@@ -157,7 +157,7 @@ def copy_project(pid: str, body: CopyIn, db: Session = Depends(get_db)):
         area_single=bool(getattr(src, "area_single", True)),
         raw_keep_month=int(getattr(src, "raw_keep_month", 1) or 1),
         push_keep_month=int(getattr(src, "push_keep_month", 1) or 1),
-        hex_agg_min=int(getattr(src, "hex_agg_min", 5) or 5),
+        hex_agg_min=int(getattr(src, "hex_agg_min", 0) or 0),
         inactive_days=int(getattr(src, "inactive_days", 30) or 30),
         app_id="",
         app_secret="",
@@ -244,7 +244,7 @@ def patch_cfg(pid: str, body: CfgPatchIn, db: Session = Depends(get_db)):
             try:
                 v = max(int(float(v or 0)), 0)
             except (TypeError, ValueError):
-                v = 5
+                v = 0
         setattr(p, attr, v)
         n += 1
         if k == "name":

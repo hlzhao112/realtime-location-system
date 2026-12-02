@@ -323,6 +323,83 @@ def mark_real_proc_visit(loc: LatestLocation, proc) -> None:
         area.reissue_count = 0
 
 
+def begin_production(loc: LatestLocation, when: datetime) -> None:
+    """新的一次生产：清空本轮已访问工序，从这次落位重新计。"""
+    loc.seq_visited = []
+    loc.seq_reissue = {}
+    loc.reissue = 0
+    loc.cycle_started_at = aware(when)
+
+
+def production_restart(loc: LatestLocation, line, target_line_code: str, target_proc_code: str, target_proc_name: str = "") -> bool:
+    """未入位、换产线，或从后面的工序回到前面，都是下一次生产。"""
+    if loc.unassigned or not loc.line_code or not loc.proc_code:
+        return True
+    if not line or (loc.line_code or "") != (target_line_code or ""):
+        return True
+    cur_idx = proc_index(line, loc.proc_code, loc.proc_name)
+    tgt_idx = proc_index(line, target_proc_code, target_proc_name)
+    return cur_idx >= 0 and tgt_idx >= 0 and tgt_idx < cur_idx
+
+
+def _infer_cycle_start(db: Session, project: Project, trolley: Trolley, line):
+    """没有轮次起点时，从最近一条推送往回找到本轮生产的起点。
+
+    本轮到换产线，或时间上更早的记录反而处于更后工序（说明中间已经重新开始）为止。
+    """
+    if not line:
+        return None
+    rows = db.scalars(
+        select(PushRecord)
+        .where(PushRecord.project_id == project.id, PushRecord.trolley_tz == trolley.tz)
+        .order_by(PushRecord.identify_time.desc(), PushRecord.id.desc())
+        .limit(4000)
+    ).all()
+    started = None
+    prev_idx = None
+    for row in rows:
+        if (row.line_code or "") != line.code:
+            if started is not None:
+                break
+            continue
+        idx = proc_index(line, row.proc_code, row.proc_name)
+        if idx < 0:
+            continue
+        if prev_idx is not None and idx > prev_idx:
+            break
+        prev_idx = idx
+        started = row.identify_time
+    return aware(started) if started else None
+
+
+def ensure_cycle_start(db: Session, project: Project, trolley: Trolley, loc: LatestLocation, line, when: datetime):
+    if getattr(loc, "cycle_started_at", None):
+        return loc.cycle_started_at
+    loc.cycle_started_at = _infer_cycle_start(db, project, trolley, line) or aware(when)
+    return loc.cycle_started_at
+
+
+def pushed_proc_this_production(db: Session, project: Project, trolley: Trolley, loc: LatestLocation, line, proc) -> bool:
+    """这一次生产里，该产线该工序已经有过推送（实时上报、保持推送或此前的补发）就不必再补。"""
+    start = getattr(loc, "cycle_started_at", None)
+    if start is None:
+        return False
+    start = aware(start).astimezone(timezone.utc).replace(tzinfo=None)
+    found = db.scalar(
+        select(PushRecord.id)
+        .where(
+            PushRecord.project_id == project.id,
+            PushRecord.trolley_tz == trolley.tz,
+            PushRecord.line_code == line.code,
+            PushRecord.proc_code == proc.code,
+            PushRecord.proc_name == proc.name,
+            PushRecord.identify_time >= start,
+        )
+        .limit(1)
+    )
+    return found is not None
+
+
 def reissue_missing_procs(
     db: Session,
     project: Project,
@@ -333,7 +410,7 @@ def reissue_missing_procs(
     when: datetime,
     test: bool = False,
 ) -> list[str]:
-    """进入第 2 道及以后时，对尚未真实访问的前置缺失工序各自动补发一次。"""
+    """进入第 2 道及以后时，对本次生产尚未出现过的前置工序自动补发。"""
     procs = list(line.procedures) if line else []
     if before_idx < 1 or not procs:
         return []
@@ -345,6 +422,16 @@ def reissue_missing_procs(
         proc = procs[i]
         key = proc_key(proc.code, proc.name)
         if key in visited:
+            continue
+        if pushed_proc_this_production(db, project, trolley, loc, line, proc):
+            mark_real_proc_visit(loc, proc)
+            reissue_map = _seq_reissue_map(loc)
+            write_log(
+                db,
+                project.id,
+                "信息",
+                f"台车 {trolley.tz} 本轮生产已有 {line.name}·{proc.name} 的记录，不再补发",
+            )
             continue
         count = int(reissue_map.get(key, 0))
         if count >= resend_max:
@@ -778,6 +865,10 @@ def apply_place(
 ) -> LatestLocation:
     when = identify_time or now_utc()
     loc = loc_of(db, project, trolley)
+    if production_restart(loc, line, line.code, proc.code, proc.name):
+        begin_production(loc, when)
+    else:
+        ensure_cycle_start(db, project, trolley, loc, line, when)
     loc.line_code = line.code
     loc.line_name = line.name
     loc.proc_code = proc.code
@@ -907,6 +998,10 @@ def mark_unassigned(loc: LatestLocation, line, retry_proc: str, skip_tick: int, 
     loc.skip_tick = skip_tick
     loc.source = "auto"
     loc.kind = "实时上报"
+    loc.seq_visited = []
+    loc.seq_reissue = {}
+    loc.reissue = 0
+    loc.cycle_started_at = None
 
 
 def start_test(db: Session, project: Project) -> dict:
@@ -933,6 +1028,7 @@ def start_test(db: Session, project: Project) -> dict:
         first = line.procedures[0] if line.procedures else None
         area, evict = pick_area(db, project, line, first, t.tz) if first else (None, None)
         if first and area and not evict:
+            begin_production(loc, now_utc())
             loc.unassigned = False
             loc.proc_code = first.code
             loc.proc_name = first.name
@@ -1795,6 +1891,16 @@ def raw_payload(
     now = now_utc()
     today = now.astimezone().strftime("%Y-%m-%d")
     qn = (q or "").upper()
+    place_cache: dict[tuple, dict] = {}
+
+    def cached_place(hex_data: str, epcs) -> dict:
+        key = (hex_data or "", tuple(str(item) for item in (epcs or [])))
+        hit = place_cache.get(key)
+        if hit is None:
+            hit = resolve_raw_place(project, db, hex_data or "", epcs)
+            place_cache[key] = hit
+        return hit
+
     devices = {}
     for t in project.trolleys:
         devices[t.reader] = {"id": t.reader, "tz": t.tz, "seat": t.name}
@@ -1814,7 +1920,7 @@ def raw_payload(
             last_ts[r.device_id] = r.ts
         if r.device_id not in devices:
             devices[r.device_id] = {"id": r.device_id, "tz": "—", "seat": "未绑定台车"}
-        place = resolve_raw_place(project, db, r.hex_data or "", r.epcs)
+        place = cached_place(r.hex_data or "", r.epcs)
         places[r.id] = place
     card_readers = set(devices)
     start_day = (record_from or "").strip()
@@ -1840,7 +1946,7 @@ def raw_payload(
     for r in record_rows:
         if r.device_id not in devices:
             devices[r.device_id] = {"id": r.device_id, "tz": "—", "seat": "未绑定台车"}
-        place = places.get(r.id) or resolve_raw_place(project, db, r.hex_data or "", r.epcs)
+        place = places.get(r.id) or cached_place(r.hex_data or "", r.epcs)
         records.append(_raw_record(r, devices[r.device_id], place))
     window = timedelta(minutes=offline_minutes(project))
     cards = []
@@ -1943,6 +2049,8 @@ def raw_payload(
             if qn in hay:
                 kept.append(rec)
         records = kept
+    for rec in records:
+        rec["hex"] = ""
     total = db.scalar(select(func.count(RawReport.id)).where(RawReport.project_id == project.id)) or 0
     today_n = db.scalar(
         select(func.count(RawReport.id)).where(RawReport.project_id == project.id, RawReport.report_day == today)
@@ -1973,7 +2081,7 @@ def raw_device(db: Session, project: Project, device_id: str, day: str = "") -> 
     rows = db.scalars(stmt.order_by(RawReport.ts.desc()).limit(800)).all()
     trolley = next((t for t in project.trolleys if t.reader == device_id), None)
     items = []
-    for i, r in enumerate(reversed(rows), start=1):
+    for i, r in enumerate(rows, start=1):
         place = resolve_raw_place(project, db, r.hex_data or "", r.epcs)
         items.append(
             {

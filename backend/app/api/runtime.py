@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..deps import get_current_user
+from ..engine import acceptance as acc
 from ..engine import runtime as rt
+from ..engine.acceptance import AcceptanceError
 from ..engine.customer import post_customer
 from ..models import User
 from ..schemas import BatchPushIn, PlaceIn, PushEditIn, RuntimePatchIn, TestSpeedIn
@@ -491,3 +493,64 @@ def export_logs(pid: str, q: str = "", db: Session = Depends(get_db), _user: Use
 @router.delete("/{pid}/logs")
 def delete_logs(pid: str, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
     return _locked(db, lambda: rt.clear_logs(db, _must(db, pid)) or {"ok": True})
+
+
+def _accept(action):
+    try:
+        return action()
+    except AcceptanceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/{pid}/acceptance")
+def get_acceptance(pid: str, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    return acc.acceptance_view(db, _must(db, pid))
+
+
+@router.put("/{pid}/acceptance/valid-days")
+def put_acceptance_days(
+    pid: str, body: dict = Body(...), db: Session = Depends(get_db), _user: User = Depends(get_current_user)
+):
+    return _accept(lambda: acc.set_valid_days(db, _must(db, pid), body.get("days")))
+
+
+@router.post("/{pid}/acceptance/enable")
+def post_acceptance_enable(pid: str, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    return _accept(lambda: acc.enable_acceptance(db, _must(db, pid)))
+
+
+@router.post("/{pid}/acceptance/disable")
+def post_acceptance_disable(pid: str, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    return _accept(lambda: acc.disable_acceptance(db, _must(db, pid)))
+
+
+@router.post("/{pid}/acceptance/seat")
+def post_acceptance_seat(
+    pid: str, body: dict = Body(...), db: Session = Depends(get_db), _user: User = Depends(get_current_user)
+):
+    return _accept(lambda: acc.confirm_seat(db, _must(db, pid), body.get("seatId") or ""))
+
+
+@router.post("/{pid}/acceptance/start")
+def post_acceptance_start(pid: str, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    return _accept(lambda: acc.start_acceptance(db, _must(db, pid)))
+
+
+@router.post("/{pid}/acceptance/clear")
+def post_acceptance_clear(pid: str, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
+    return _accept(lambda: acc.clear_acceptance(db, _must(db, pid)))
+
+
+@router.get("/{pid}/acceptance/export")
+def export_acceptance(
+    pid: str, q: str = "", db: Session = Depends(get_db), _user: User = Depends(get_current_user)
+):
+    p = _must(db, pid)
+    filename, rows = acc.acceptance_export_rows(db, p, q=q)
+    data = export_table(
+        "EPC识别记录",
+        ["标签编号", "EPC", "区域名称", "最新获取时间", "状态"],
+        rows,
+        [18, 36, 24, 22, 12],
+    )
+    return _xlsx(data, filename)

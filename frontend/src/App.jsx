@@ -3,6 +3,7 @@ import { api, getToken, setToken } from "./api";
 import { Logo, blankProject, fromApi } from "./helpers.jsx";
 import Board from "./pages/Board.jsx";
 import Info from "./pages/Info.jsx";
+import Identify from "./pages/Identify.jsx";
 import Logs from "./pages/Logs.jsx";
 import MqttFeed from "./pages/MqttFeed.jsx";
 import Raw from "./pages/Raw.jsx";
@@ -13,6 +14,7 @@ const NAV = [
   { id: "board", label: "主视图 · 实时监控 + 推送记录", tail: "E" },
   { id: "info", label: "项目信息", tail: "C·D" },
   { id: "raw", label: "原始数据监控", tail: "B" },
+  { id: "identify", label: "识别记录", tail: "F" },
   { id: "log", label: "系统日志", tail: "G" },
 ];
 
@@ -88,7 +90,7 @@ export default function App() {
         loadList();
         return;
       }
-      if (cur && "1234".includes(e.key)) setView(["board", "info", "raw", "log"][Number(e.key) - 1]);
+      if (cur && "12345".includes(e.key)) setView(["board", "info", "raw", "identify", "log"][Number(e.key) - 1]);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -256,6 +258,7 @@ export default function App() {
             <Board project={cur} toast={toast} startWizard={startWizard} />
           )}
           {view === "raw" && cur && <Raw project={cur} toast={toast} />}
+          {view === "identify" && cur && <Identify project={cur} toast={toast} />}
           {view === "log" && cur && <Logs project={cur} toast={toast} />}
         </main>
       </div>

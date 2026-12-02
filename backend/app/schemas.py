@@ -109,7 +109,7 @@ class CfgOut(BaseModel):
     areaSingle: bool = True
     rawKeepMonth: int = 1
     pushKeepMonth: int = 1
-    hexAggMin: int = 5
+    hexAggMin: int = 0
     inactiveDays: int = 30
     appId: str = ""
     appSecret: str = ""
@@ -162,7 +162,7 @@ class ProjectSaveIn(BaseModel):
     areaSingle: bool = True
     rawKeepMonth: int = 1
     pushKeepMonth: int = 1
-    hexAggMin: int = 5
+    hexAggMin: int = 0
     inactiveDays: int = 30
     appId: str = ""
     appSecret: str = ""

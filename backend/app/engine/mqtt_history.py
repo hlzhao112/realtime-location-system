@@ -28,11 +28,13 @@ def belongs_to_project(dev: str, keys: set[str]) -> bool:
 
 
 def filter_project_messages(
-    messages: Iterable[tuple[str, bytes | str | None]], keys: set[str]
+    messages: Iterable[tuple], keys: set[str]
 ) -> list[dict]:
     matched: list[dict] = []
     seen: set[tuple[str, str]] = set()
-    for topic, payload in messages:
+    for item in messages:
+        topic, payload = item[0], item[1]
+        retain = bool(item[2]) if len(item) >= 3 else False
         parsed = parse_mqtt_payload(topic, payload)
         if not parsed or not belongs_to_project(parsed["dev"], keys):
             continue
@@ -40,16 +42,16 @@ def filter_project_messages(
         if fingerprint in seen:
             continue
         seen.add(fingerprint)
-        matched.append({"topic": topic, "payload": payload, **parsed})
+        matched.append({"topic": topic, "payload": payload, "retain": retain, **parsed})
     return matched
 
 
-def collect_mqtt_burst(timeout_sec: float | None = None) -> list[tuple[str, bytes]]:
+def collect_mqtt_burst(timeout_sec: float | None = None) -> list[tuple[str, bytes, bool]]:
     settings = get_settings()
     wait = max(2.0, float(timeout_sec if timeout_sec is not None else settings.mqtt_refetch_sec))
     if mqtt is None:
         raise RuntimeError("未安装 paho-mqtt")
-    items: list[tuple[str, bytes]] = []
+    items: list[tuple[str, bytes, bool]] = []
     lock = threading.Lock()
     connected = threading.Event()
     error: list[str] = []
@@ -73,7 +75,7 @@ def collect_mqtt_burst(timeout_sec: float | None = None) -> list[tuple[str, byte
 
     def on_message(_cli, _userdata, msg):
         with lock:
-            items.append((msg.topic, msg.payload))
+            items.append((msg.topic, bytes(msg.payload), bool(getattr(msg, "retain", False))))
 
     client.on_connect = on_connect
     client.on_message = on_message
@@ -166,7 +168,12 @@ def refetch_project_history(db: Session, project: Project) -> dict:
         ingested = 0
         for item in matched:
             try:
-                result = ingest_mqtt_message(item["topic"], item["payload"], replay=False)
+                result = ingest_mqtt_message(
+                    item["topic"],
+                    item["payload"],
+                    retain=bool(item.get("retain")),
+                    replay=False,
+                )
                 if result.get("ok"):
                     ingested += 1
             except Exception:

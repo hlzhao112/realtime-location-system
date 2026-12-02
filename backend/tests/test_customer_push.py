@@ -415,8 +415,10 @@ class TestSeqGuard(unittest.TestCase):
             p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
         project = SimpleNamespace(id=1, resend_max=10, push_enabled=False, test_made=0)
         trolley = SimpleNamespace(tz="TZ_1", name="t")
-        loc = SimpleNamespace(seq_visited=[], seq_reissue={}, reissue=0)
+        loc = SimpleNamespace(seq_visited=[], seq_reissue={}, reissue=0, cycle_started_at=datetime.now(timezone.utc))
         pushes = []
+        db = Mock()
+        db.scalar.return_value = None
 
         def fake_push(db, project, trolley, loc_like, kind, *args, **kwargs):
             pushes.append((kind, loc_like.proc_code, loc_like.area_code))
@@ -426,12 +428,49 @@ class TestSeqGuard(unittest.TestCase):
             runtime, "write_log"
         ), patch.object(runtime, "touch_area_seen"):
             done = runtime.reissue_missing_procs(
-                Mock(), project, trolley, loc, line, before_idx=1, when=datetime.now(timezone.utc)
+                db, project, trolley, loc, line, before_idx=1, when=datetime.now(timezone.utc)
             )
         self.assertEqual(done, ["P1|一"])
         self.assertEqual(loc.seq_reissue["P1|一"], 1)
         self.assertEqual(procs[0].areas[0].reissue_count, 1)
         self.assertEqual(pushes[0][0], "连续补发")
+
+    def test_this_production_existing_push_is_not_reissued(self):
+        from app.engine import runtime
+
+        line, procs = self._line()
+        for p in procs:
+            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
+        project = SimpleNamespace(id=1, resend_max=10, push_enabled=False, test_made=0)
+        trolley = SimpleNamespace(tz="TZ_1", name="t")
+        loc = SimpleNamespace(
+            seq_visited=[],
+            seq_reissue={},
+            reissue=0,
+            cycle_started_at=datetime.now(timezone.utc) - timedelta(hours=5),
+        )
+        db = Mock()
+        db.scalar.return_value = 33918
+        with patch.object(runtime, "create_push") as push, patch.object(runtime, "write_log"), patch.object(
+            runtime, "touch_area_seen"
+        ):
+            done = runtime.reissue_missing_procs(
+                db, project, trolley, loc, line, before_idx=2, when=datetime.now(timezone.utc)
+            )
+        self.assertEqual(done, [])
+        push.assert_not_called()
+        self.assertIn("P1|一", loc.seq_visited)
+
+    def test_new_production_starts_when_process_goes_backward(self):
+        from app.engine import runtime
+
+        line, _procs = self._line()
+        mid = SimpleNamespace(unassigned=False, line_code="L1", proc_code="P3", proc_name="三", cycle_started_at=datetime.now(timezone.utc))
+        self.assertFalse(runtime.production_restart(mid, line, "L1", "P4", "四"))
+        self.assertTrue(runtime.production_restart(mid, line, "L1", "P1", "一"))
+        self.assertTrue(runtime.production_restart(mid, line, "L2", "P1", "一"))
+        idle = SimpleNamespace(unassigned=True, line_code="L1", proc_code="P4", proc_name="四")
+        self.assertTrue(runtime.production_restart(idle, line, "L1", "P2", "二"))
 
     def test_real_visit_clears_reissue(self):
         from app.engine import runtime

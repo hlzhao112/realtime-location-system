@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -37,19 +38,40 @@ class TrolleyHit:
 
 
 _LOCAL: dict[int, dict] = {}
+_REDIS_CLIENT = None
+_REDIS_DOWN_UNTIL = 0.0
+
+
+def _forget_redis() -> None:
+    global _REDIS_CLIENT, _REDIS_DOWN_UNTIL
+    _REDIS_CLIENT = None
+    _REDIS_DOWN_UNTIL = time.monotonic() + 15
 
 
 def _redis():
+    """本机没有 Redis 时，默认连接会卡约 4 秒。失败后短时间内不再重试。"""
+    global _REDIS_CLIENT
     from ..config import get_settings
 
     if redis is None:
         return None
-    try:
-        r = redis.Redis.from_url(get_settings().redis_url, decode_responses=True)
-        r.ping()
-        return r
-    except Exception:
+    if _REDIS_CLIENT is not None:
+        return _REDIS_CLIENT
+    if time.monotonic() < _REDIS_DOWN_UNTIL:
         return None
+    try:
+        client = redis.Redis.from_url(
+            get_settings().redis_url,
+            decode_responses=True,
+            socket_connect_timeout=0.3,
+            socket_timeout=0.3,
+        )
+        client.ping()
+    except Exception:
+        _forget_redis()
+        return None
+    _REDIS_CLIENT = client
+    return client
 
 
 def rebuild_project_cache(db: Session, project_id: int) -> dict:
@@ -83,8 +105,11 @@ def rebuild_project_cache(db: Session, project_id: int) -> dict:
     _LOCAL[project_id] = blob
     r = _redis()
     if r:
-        r.set(f"map:{p.pid}", json.dumps(blob, ensure_ascii=False))
-        r.set(f"ingest:{p.ingest_token}", json.dumps({"id": p.id, "pid": p.pid}))
+        try:
+            r.set(f"map:{p.pid}", json.dumps(blob, ensure_ascii=False))
+            r.set(f"ingest:{p.ingest_token}", json.dumps({"id": p.id, "pid": p.pid}))
+        except Exception:
+            _forget_redis()
     return blob
 
 
@@ -94,7 +119,11 @@ def get_cache(db: Session, project: Project) -> dict:
         return blob
     r = _redis()
     if r:
-        raw = r.get(f"map:{project.pid}")
+        try:
+            raw = r.get(f"map:{project.pid}")
+        except Exception:
+            _forget_redis()
+            raw = None
         if raw:
             blob = json.loads(raw)
             _LOCAL[project.id] = blob

@@ -107,7 +107,7 @@ function Basic({ p, setProject, toast, setModal, goMap }) {
       </div>
       <div className="card mb12">
         <div className="sec-h">采集参数</div>
-        <div className="grid g3">{kv("RFID 监控文件夹", c.folder, 1)}{kv("JSON 备份目录", c.backup, 1)}{kv("扫描间隔", c.scan + " 秒")}{kv("文件稳定等待", c.stable + " 秒")}{kv("离线判定", c.offline + " 小时")}{kv("单批台车上限", c.batch)}{kv("区域占用", c.areaSingle === false ? "一区域可多台车" : "一区域一台车")}{kv("原始数据保存", (c.rawKeepMonth || 1) + " 个月")}{kv("推送数据保存", (c.pushKeepMonth || 1) + " 个月")}{kv("同车 Hex 聚合", (c.hexAggMin ?? 5) + " 分钟")}{kv("异常标记阈值", (c.inactiveDays || 30) + " 天")}</div>
+        <div className="grid g3">{kv("RFID 监控文件夹", c.folder, 1)}{kv("JSON 备份目录", c.backup, 1)}{kv("扫描间隔", c.scan + " 秒")}{kv("文件稳定等待", c.stable + " 秒")}{kv("离线判定", c.offline + " 小时")}{kv("单批台车上限", c.batch)}{kv("区域占用", c.areaSingle === false ? "一区域可多台车" : "一区域一台车")}{kv("原始数据保存", (c.rawKeepMonth || 1) + " 个月")}{kv("推送数据保存", (c.pushKeepMonth || 1) + " 个月")}{kv("同车 Hex 聚合", Number(c.hexAggMin) > 0 ? c.hexAggMin + " 分钟" : "关闭")}{kv("异常标记阈值", (c.inactiveDays || 30) + " 天")}</div>
       </div>
       <div className="card mb12">
         <div className="sec-h">推送与容错</div>

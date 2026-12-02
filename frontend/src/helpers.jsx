@@ -14,7 +14,7 @@ export const DEFAULT_CFG = {
   areaSingle: true,
   rawKeepMonth: 1,
   pushKeepMonth: 1,
-  hexAggMin: 5,
+  hexAggMin: 0,
   inactiveDays: 30,
   appId: "",
   appSecret: "",

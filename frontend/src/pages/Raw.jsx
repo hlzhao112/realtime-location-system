@@ -128,6 +128,7 @@ export default function Raw({ project, toast }) {
   const [loadedRange, setLoadedRange] = useState("");
   const loadSeq = useRef(0);
   const appliedRange = useRef("");
+  const [qInput, setQInput] = useState("");
   const [q, setQ] = useState("");
   const [auto, setAuto] = useState(false);
   const [data, setData] = useState({ devices: [], stats: { active: 0, inactive: 0, total: 0, today: 0 } });
@@ -139,6 +140,11 @@ export default function Raw({ project, toast }) {
   const [colF, setColF] = useState({ tz: "", line: "", area: "", pc: "" });
   const [page, setPage] = useState(1);
   const pid = project.pid;
+
+  useEffect(() => {
+    const t = setTimeout(() => setQ(qInput.trim()), 400);
+    return () => clearTimeout(t);
+  }, [qInput]);
 
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
@@ -407,7 +413,7 @@ export default function Raw({ project, toast }) {
         ) : null}
       </p>
       <div className="toolbar">
-        <input className="search" placeholder="搜索设备 / 标签编号 / EPC / 产线 / 工序 / 区域" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="search" placeholder="搜索设备 / 标签编号 / EPC / 产线 / 工序 / 区域" value={qInput} onChange={(e) => setQInput(e.target.value)} />
         <div style={{ flex: 1 }} />
         <label className="chk">
           <input type="checkbox" style={{ width: 13, height: 13 }} checked={auto} onChange={(e) => setAuto(e.target.checked)} />
@@ -425,7 +431,7 @@ export default function Raw({ project, toast }) {
         <div className="stat"><div className="n">{s.total || 0}</div><div className="l">本项目总记录</div></div>
         <div className="stat"><div className="n info">{s.today || 0}</div><div className="l">本项目今日记录</div></div>
       </div>
-      <div className="grid g4">
+      <div className="dev-grid">
         {(data.devices || []).map((d) => (
           <div className={"dev" + (d.on ? "" : " off")} key={d.id} onClick={() => openDev(d.id)}>
             <div className="id"><span className={"led" + (d.on ? " on" : "")} />{d.id}</div>
@@ -512,7 +518,6 @@ export default function Raw({ project, toast }) {
                   <HeaderFilter value={colF.area} onChange={(v) => applyColF("area", v)} options={areaOpts} placeholder="全部区域" />
                 </th>
                 <th>识别时间</th>
-                <th className="hex-col">Hex</th>
               </tr>
             </thead>
             <tbody>
@@ -544,7 +549,6 @@ export default function Raw({ project, toast }) {
                       {r.time}
                       {r.test ? <span className="src-edited" style={{ marginLeft: 6 }}>测试</span> : null}
                     </td>
-                    <td className="mono hex-col">{r.hex || "—"}</td>
                   </tr>
                 );
               })}

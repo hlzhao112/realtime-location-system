@@ -48,7 +48,7 @@ class Project(Base):
     area_single: Mapped[bool] = mapped_column(Boolean, default=True)
     raw_keep_month: Mapped[int] = mapped_column(Integer, default=1)
     push_keep_month: Mapped[int] = mapped_column(Integer, default=1)
-    hex_agg_min: Mapped[int] = mapped_column(Integer, default=5)
+    hex_agg_min: Mapped[int] = mapped_column(Integer, default=0)
     inactive_days: Mapped[int] = mapped_column(Integer, default=30)
     app_id: Mapped[str] = mapped_column(String(128), default="")
     app_secret: Mapped[str] = mapped_column(String(256), default="")
@@ -217,6 +217,7 @@ class LatestLocation(Base):
     seq_guard: Mapped[bool] = mapped_column(Boolean, default=False)
     seq_visited: Mapped[list] = mapped_column(JSON, default=list)
     seq_reissue: Mapped[dict] = mapped_column(JSON, default=dict)
+    cycle_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     identify_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -293,3 +294,33 @@ class PushRecord(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")
     identify_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AcceptanceConfig(Base):
+    """识别记录页的验收配置。与生产流转分开保存，一个项目一行。"""
+
+    __tablename__ = "acceptance_configs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), unique=True, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    phase: Mapped[str] = mapped_column(String(16), default="off")
+    seat_id: Mapped[str] = mapped_column(String(64), default="")
+    valid_days: Mapped[int] = mapped_column(Integer, default=30)
+    session_no: Mapped[int] = mapped_column(Integer, default=0)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AcceptanceHit(Base):
+    """当前验收会话里，某个 EPC 最近一次被验收台座读到的时间。"""
+
+    __tablename__ = "acceptance_hits"
+    __table_args__ = (UniqueConstraint("project_id", "session_no", "epc_norm", name="uq_accept_hit"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    session_no: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    epc_norm: Mapped[str] = mapped_column(String(128), index=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)

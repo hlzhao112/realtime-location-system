@@ -19,7 +19,7 @@ EXTRA = {
         ("area_single", "BOOLEAN DEFAULT 1"),
         ("raw_keep_month", "INTEGER DEFAULT 1"),
         ("push_keep_month", "INTEGER DEFAULT 1"),
-        ("hex_agg_min", "INTEGER DEFAULT 5"),
+        ("hex_agg_min", "INTEGER DEFAULT 0"),
         ("inactive_days", "INTEGER DEFAULT 30"),
     ],
     "latest_locations": [
@@ -32,6 +32,7 @@ EXTRA = {
         ("seq_guard", "BOOLEAN DEFAULT 0"),
         ("seq_visited", "JSON"),
         ("seq_reissue", "JSON"),
+        ("cycle_started_at", "TIMESTAMP"),
     ],
     "push_records": [
         ("kind", "VARCHAR(32) DEFAULT '实时上报'"),

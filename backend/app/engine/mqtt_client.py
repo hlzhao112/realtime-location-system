@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 import threading
 import time
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ _STATE: dict[str, Any] = {
     "broker": "",
     "port": 0,
     "topic": "",
+    "client_id": "",
     "received": 0,
     "ingested": 0,
     "skipped": 0,
@@ -72,6 +74,17 @@ def note_result(
             _STATE["last_error"] = error
 
 
+def resolved_mqtt_client_id(client_id: str | None, hostname: str | None = None) -> str:
+    """默认客户端号是共享的。本机和云服务器同时在线时会互相踢下线，
+    每次重连都会把保留消息再投递一次。默认号按机器名拆开，自定义号保持不变。"""
+    raw = (client_id or "").strip() or "trolley-tracking"
+    if raw != "trolley-tracking":
+        return raw
+    host = socket.gethostname() if hostname is None else hostname
+    safe = "".join(ch if ch.isalnum() or ch in "-_" else "-" for ch in (host or "")).strip("-_")
+    return f"trolley-tracking-{safe[:40] or 'host'}"
+
+
 def start_mqtt() -> None:
     global _CLIENT
     settings = get_settings()
@@ -92,9 +105,12 @@ def start_mqtt() -> None:
     if _CLIENT is not None:
         return
 
+    client_id = resolved_mqtt_client_id(settings.mqtt_client_id)
+    with _LOCK:
+        _STATE["client_id"] = client_id
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
-        client_id=settings.mqtt_client_id,
+        client_id=client_id,
         protocol=mqtt.MQTTv5,
     )
     if settings.mqtt_username:
@@ -132,7 +148,12 @@ def start_mqtt() -> None:
         try:
             from .mqtt_ingest import ingest_mqtt_message
 
-            ingest_mqtt_message(msg.topic, msg.payload, retain=bool(getattr(msg, "retain", False)))
+            ingest_mqtt_message(
+                msg.topic,
+                msg.payload,
+                retain=bool(getattr(msg, "retain", False)),
+                dup=bool(getattr(msg, "dup", False)),
+            )
         except Exception as exc:
             note_result(error=str(exc))
 

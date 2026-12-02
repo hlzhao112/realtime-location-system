@@ -176,7 +176,24 @@ def list_mqtt_events(db: Session, pid: str = "", limit: int = 1000) -> dict:
     return {"items": items, "total": len(items), "pids": pids, "projects": projects}
 
 
-def ingest_mqtt_message(topic: str, payload: bytes | str | None, *, retain: bool = False, replay: bool = True) -> dict:
+def is_repeat_delivery(retain: bool, dup: bool, last_hex: str | None, hex_data: str) -> bool:
+    """重连后代理会把同一条保留消息再投递一次，未确认的 QoS 报文也会带 dup 重发。
+    Hex 与已保存的最后一条相同时，这不是新的上传。"""
+    if not retain and not dup:
+        return False
+    if last_hex is None:
+        return False
+    return (last_hex or "") == (hex_data or "")
+
+
+def ingest_mqtt_message(
+    topic: str,
+    payload: bytes | str | None,
+    *,
+    retain: bool = False,
+    dup: bool = False,
+    replay: bool = True,
+) -> dict:
     from .mqtt_client import note_result
     from .runtime import LOCK
 
@@ -196,10 +213,26 @@ def ingest_mqtt_message(topic: str, payload: bytes | str | None, *, retain: bool
             return {"ok": False, "reason": "replay_backlog", "dev": parsed["dev"]}
 
     db = SessionLocal()
+    observed = None
+    result = None
     try:
         when = parse_ts(parsed.get("ts")) or datetime.now(timezone.utc)
-        persist_mqtt_event(db, parsed, when)
         project = resolve_project_by_dev(db, parsed["dev"])
+        if project and (retain or dup):
+            from sqlalchemy import select
+
+            from ..models import RawReport
+
+            last_hex = db.scalar(
+                select(RawReport.hex_data)
+                .where(RawReport.project_id == project.id, RawReport.device_id == parsed["deviceId"])
+                .order_by(RawReport.ts.desc(), RawReport.id.desc())
+                .limit(1)
+            )
+            if is_repeat_delivery(retain, dup, last_hex, parsed["hex"]):
+                note_result(skipped=True, last_dev=parsed["dev"])
+                return {"ok": True, "reason": "repeat_delivery", "dev": parsed["dev"], "pid": project.pid}
+        persist_mqtt_event(db, parsed, when)
         if not project:
             _warn_unknown(db, parsed["dev"])
             db.commit()
@@ -230,13 +263,19 @@ def ingest_mqtt_message(topic: str, payload: bytes | str | None, *, retain: bool
         else:
             db.commit()
         note_result(ingested=True, last_dev=parsed["dev"])
-        return {"ok": True, "dev": parsed["dev"], "pid": project.pid, "queued": queued}
+        observed = (project.id, parsed["deviceId"], parsed["hex"], when)
+        result = {"ok": True, "dev": parsed["dev"], "pid": project.pid, "queued": queued}
     except Exception as exc:
         db.rollback()
         note_result(error=str(exc), last_dev=parsed.get("dev") or "")
         raise
     finally:
         db.close()
+    if observed:
+        from .acceptance import observe_acceptance
+
+        observe_acceptance(*observed)
+    return result
 
 
 def refresh_mqtt_feed(db: Session, timeout_sec: float = 5.0) -> dict:
@@ -248,8 +287,8 @@ def refresh_mqtt_feed(db: Session, timeout_sec: float = 5.0) -> dict:
     for topic, payload in retained:
         ingest_mqtt_message(topic, payload, retain=True)
         collected += 1
-    for topic, payload in burst:
-        ingest_mqtt_message(topic, payload)
+    for topic, payload, is_retain in burst:
+        ingest_mqtt_message(topic, payload, retain=bool(is_retain))
         collected += 1
     data = list_mqtt_events(db)
     data["collected"] = collected

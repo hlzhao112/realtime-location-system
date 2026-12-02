@@ -47,22 +47,40 @@ def _tag_preview(pos_bytes: bytes, no_bytes: bytes, current=None) -> TagImportPr
             checks.append(
                 CheckItem(
                     level="err",
-                    title="标签编号未定义",
-                    detail=f"位置表引用的编号 {n} 未在编号表中定义",
+                    title="蓝牙标签编号未使用",
+                    detail=f"位置表编号 {n} 在 EPC 编号表中没有对应",
                     file="位置表",
                     column="蓝牙标签编号",
                 )
             )
+        seen_no: dict[str, int] = {}
+        for row in pos_rows:
+            no = row.get("蓝牙标签编号") or ""
+            row_no = row.get("_row")
+            if not no:
+                continue
+            if no in seen_no:
+                checks.append(
+                    CheckItem(
+                        level="warn",
+                        title="蓝牙标签编号重复",
+                        detail=f"位置表第 {row_no} 行的编号 {no} 与第 {seen_no[no]} 行重复",
+                        file="位置表",
+                        row=row_no,
+                        column="蓝牙标签编号",
+                    )
+                )
+            else:
+                seen_no[no] = row_no
         unused = attach_unused_nos(lines, no_map, used)
-        if unused:
+        for n in unused:
             checks.append(
                 CheckItem(
                     level="warn",
-                    title="编号表存在未被位置引用的编号",
-                    detail=(
-                        f"{', '.join(unused[:12])}{'…' if len(unused) > 12 else ''}"
-                        f"（{len(unused)} 个）已全部导入到「备用 · 备用标签」区域"
-                    ),
+                    title="蓝牙标签编号未使用",
+                    detail=f"EPC 编号表中的 {n} 未被位置表使用，已归入「备用 · 备用标签」",
+                    file="编号表",
+                    column="No.",
                 )
             )
         ok = not any(c.level == "err" for c in checks)

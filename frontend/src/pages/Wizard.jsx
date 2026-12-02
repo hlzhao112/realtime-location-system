@@ -155,8 +155,8 @@ function Step1({ draft, setDraft }) {
           </Field>
           <Field label="原始数据保存（月）" hint="按自然月清理过期原始上报"><input className="input" type="number" min="1" value={c.rawKeepMonth ?? 1} onChange={(e) => set("rawKeepMonth", e.target.value)} /></Field>
           <Field label="推送数据保存（月）" hint="按自然月清理过期推送记录"><input className="input" type="number" min="1" value={c.pushKeepMonth ?? 1} onChange={(e) => set("pushKeepMonth", e.target.value)} /></Field>
-          <Field label="同车相同 Hex 聚合（分钟）" hint="窗口内同一台车重复相同 Hex 不写入原始记录；换 Hex 则重新计时。默认 5 分钟">
-            <input className="input" type="number" min="0" value={c.hexAggMin ?? 5} onChange={(e) => set("hexAggMin", e.target.value)} />
+          <Field label="同车相同 Hex 聚合（分钟）" hint="填 0 表示关闭，每条相同 Hex 都写入原始记录。大于 0 时，窗口内同一台车重复相同 Hex 不写入；换 Hex 则重新计时。">
+            <input className="input" type="number" min="0" value={c.hexAggMin ?? 0} onChange={(e) => set("hexAggMin", e.target.value)} />
           </Field>
           <Field label="未上报/未读取标记（天）" hint="超过该天数未上报或标签未读取则标记异常，默认 30 天">
             <input className="input" type="number" min="1" value={c.inactiveDays ?? 30} onChange={(e) => set("inactiveDays", e.target.value)} />
@@ -530,7 +530,7 @@ function ImportModal({ kind, draft, setDraft, toast, onClose }) {
         <button className="btn primary" disabled={!prev?.ok} onClick={apply}>确认覆盖导入</button></>}>
       {kind === "tags" ? (
         <>
-          <div className="alert">需要两个文件：位置-编号映射表 + 编号-映射表。缺一不可。编号表中的 EPC 全部导入；位置表未引用的编号会归入「备用 · 备用标签」。预览接口需要项目已存在 PID；新建时建议先保存 Step1 或创建后再在项目信息中导入。</div>
+          <div className="alert">需要两个文件：位置-编号映射表 + 编号-映射表。缺一不可。解析预览会对照 EPC 编号表，逐条提示未被位置表使用的蓝牙标签编号，以及位置表里重复的编号。编号表中的 EPC 全部导入；位置表未引用的编号会归入「备用 · 备用标签」。</div>
           <Slot title="① 位置-编号映射表" file={pos} onFile={setPos} kind="pos" />
           <Slot title="② 编号-映射表" file={no} onFile={setNo} kind="no" />
         </>

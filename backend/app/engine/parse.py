@@ -99,7 +99,7 @@ def extract_epcs(hex_data: str, epcs: list[str]) -> list[str]:
 
 def should_write_raw(db: Session, project: Project, device_id: str, hex_data: str, when: datetime) -> bool:
     """同一台车（读卡器）窗口内重复相同 MQTT Hex 不写入；换 Hex 则重新计时。"""
-    minutes = max(int(getattr(project, "hex_agg_min", 5) or 0), 0)
+    minutes = max(int(getattr(project, "hex_agg_min", 0) or 0), 0)
     current = hex_data or ""
     if minutes <= 0 or not current.strip():
         return True
@@ -152,13 +152,18 @@ def apply_report(
     test: bool = False,
 ) -> dict:
     from .runtime import (
+        begin_production,
         create_push,
+        ensure_cycle_start,
         find_line,
         find_proc_named,
         mark_real_proc_visit,
         proc_index,
+        production_restart,
         reissue_missing_procs,
+        resolve_area,
         seq_guard_blocks,
+        touch_area_seen,
         update_seq_guard,
     )
 
@@ -298,8 +303,20 @@ def apply_report(
     tgt_idx = proc_index(line, ctx.proc_code, hit.proc_name) if line else -1
     cur_idx = proc_index(line, loc.proc_code, loc.proc_name) if line and loc.proc_code else -1
     advancing = tgt_idx >= 0 and (cur_idx < 0 or tgt_idx > cur_idx)
+    same_place = bool(
+        loc.area_code
+        and not loc.unassigned
+        and (loc.line_code or "") == (ctx.line_code or "")
+        and (loc.proc_code or "") == (ctx.proc_code or "")
+        and (loc.area_code or "") == (ctx.area_code or "")
+    )
 
-    # 进入第 2 道及以后的新工序前，对缺失前置工序自动补发
+    if line and production_restart(loc, line, ctx.line_code, ctx.proc_code, hit.proc_name):
+        begin_production(loc, when)
+    elif line:
+        ensure_cycle_start(db, project, trolley, loc, line, when)
+
+    # 进入第 2 道及以后的新工序前，对本次生产还没有的前置工序自动补发
     if advancing and tgt_idx >= 1 and line:
         reissue_missing_procs(db, project, trolley, loc, line, tgt_idx, when, test=test)
 
@@ -320,6 +337,20 @@ def apply_report(
     mark_real_proc_visit(loc, proc)
     update_seq_guard(loc, line, proc)
     db.flush()
+    if same_place:
+        # 位置未变：不立刻上传客户。由保持推送按配置间隔（默认 10 分钟）续推。
+        area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
+        touch_area_seen(area, when, trolley.tz)
+        return {
+            "ok": True,
+            "kept": True,
+            "tz": trolley.tz,
+            "line": ctx.line_code,
+            "proc": ctx.proc_code,
+            "area": ctx.area_code,
+            "seqGuard": bool(loc.seq_guard),
+            "reissue": int(loc.reissue or 0),
+        }
     after_location_updated(db, project, trolley, loc, ctx)
     return {
         "ok": True,

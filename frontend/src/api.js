@@ -187,6 +187,17 @@ export const api = {
     return `/api/v1/projects/${pid}/raw/export?${params}`;
   },
   exportLogsUrl: (pid, q) => `/api/v1/projects/${pid}/logs/export?q=${encodeURIComponent(q || "")}`,
+  acceptance: (pid) => request(`/api/v1/projects/${pid}/acceptance`),
+  acceptanceDays: (pid, days) =>
+    request(`/api/v1/projects/${pid}/acceptance/valid-days`, { method: "PUT", body: JSON.stringify({ days }) }),
+  acceptanceEnable: (pid) => request(`/api/v1/projects/${pid}/acceptance/enable`, { method: "POST" }),
+  acceptanceDisable: (pid) => request(`/api/v1/projects/${pid}/acceptance/disable`, { method: "POST" }),
+  acceptanceSeat: (pid, seatId) =>
+    request(`/api/v1/projects/${pid}/acceptance/seat`, { method: "POST", body: JSON.stringify({ seatId }) }),
+  acceptanceStart: (pid) => request(`/api/v1/projects/${pid}/acceptance/start`, { method: "POST" }),
+  acceptanceClear: (pid) => request(`/api/v1/projects/${pid}/acceptance/clear`, { method: "POST" }),
+  exportAcceptanceUrl: (pid, q = "") =>
+    `/api/v1/projects/${pid}/acceptance/export?q=${encodeURIComponent(q || "")}`,
 };
 
 export async function downloadAuth(url, filename) {

@@ -13,7 +13,7 @@ from typing import Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .customer import build_customer_payload, movement_status, post_customer, replace_identify_time, replace_sport_state
+from .customer import build_customer_payload, movement_status, post_customer
 from ..db import SessionLocal
 from ..models import Epc, LatestLocation, Line, Project, PushRecord, RawReport, SysLog, Trolley
 from ..services.normalize import norm_epc, pretty_epc
@@ -381,12 +381,24 @@ def ensure_cycle_start(db: Session, project: Project, trolley: Trolley, loc: Lat
 
 def pushed_proc_this_production(db: Session, project: Project, trolley: Trolley, loc: LatestLocation, line, proc) -> bool:
     """这一次生产里，该产线该工序已经有过推送（实时上报、保持推送或此前的补发）就不必再补。"""
+    return last_proc_push_time(db, project, trolley, loc, line, proc) is not None
+
+
+def last_proc_push_time(
+    db: Session,
+    project: Project,
+    trolley: Trolley,
+    loc: LatestLocation,
+    line,
+    proc,
+) -> Optional[datetime]:
+    """本轮生产中该工序最后一条推送的识别时间。"""
     start = getattr(loc, "cycle_started_at", None)
     if start is None:
-        return False
+        return None
     start = aware(start).astimezone(timezone.utc).replace(tzinfo=None)
     found = db.scalar(
-        select(PushRecord.id)
+        select(PushRecord.identify_time)
         .where(
             PushRecord.project_id == project.id,
             PushRecord.trolley_tz == trolley.tz,
@@ -395,9 +407,57 @@ def pushed_proc_this_production(db: Session, project: Project, trolley: Trolley,
             PushRecord.proc_name == proc.name,
             PushRecord.identify_time >= start,
         )
+        .order_by(PushRecord.identify_time.desc(), PushRecord.id.desc())
         .limit(1)
     )
-    return found is not None
+    return aware(found) if found else None
+
+
+def _plan_reissue_pair_times(
+    left: datetime,
+    right: datetime,
+    after_sec: int,
+    before_sec: int,
+    count: int,
+) -> list[tuple[datetime, datetime]]:
+    """按缺失工序数分配补发时间。
+
+    缺 1 道：2 条 = 上道后 after、下道前 before。
+    缺 2 道：4 条 = 第一道取上道后 after，第二道取下道前 before，中间两条均分。
+    缺 3 道及以上：不调用本函数（上层直接跳过）。
+
+    若上一锚点缺失、或与下道基准重合/过近（例如本轮刚以 when 启动），
+    则相对下道基准向前合成足够窗口，避免多条补发时间被压成同一秒。
+    """
+    if count <= 0 or count >= 3:
+        return []
+    after_sec = max(0, int(after_sec))
+    before_sec = max(0, int(before_sec))
+    right = aware(right) or now_utc()
+    left = aware(left)
+    # 至少要放下「+after」与「−before」；缺 2 道再留出两段中间间隔
+    min_gap = after_sec + before_sec
+    if count >= 2:
+        min_gap += max(after_sec + before_sec, 20)
+    min_gap = max(min_gap, (after_sec + before_sec) * count, 1)
+    if left is None or left >= right or (right - left).total_seconds() <= after_sec + before_sec:
+        left = right - timedelta(seconds=min_gap)
+    start = left + timedelta(seconds=after_sec)
+    end = right - timedelta(seconds=before_sec)
+    if start > end:
+        # 仍过窄时：相对终点按 after 间隔往前排，保证互不相同
+        step = max(after_sec, before_sec, 1)
+        pts = [end - timedelta(seconds=step * (2 * count - 1 - i)) for i in range(2 * count)]
+        return [(pts[2 * i], pts[2 * i + 1]) for i in range(count)]
+    if count == 1:
+        if start == end:
+            start = end - timedelta(seconds=max(after_sec, 1))
+        return [(start, end)]
+    # count == 2：首=上道后，尾=下道前，中间两条三等分均分
+    span = (end - start).total_seconds()
+    mid1 = start + timedelta(seconds=span / 3)
+    mid2 = start + timedelta(seconds=span * 2 / 3)
+    return [(start, mid1), (mid2, end)]
 
 
 def reissue_missing_procs(
@@ -410,22 +470,38 @@ def reissue_missing_procs(
     when: datetime,
     test: bool = False,
 ) -> list[str]:
-    """进入第 2 道及以后时，对本次生产尚未出现过的前置工序自动补发。"""
+    """进入第 2 道及以后时，按缺失工序数补发：缺 1/2 道补数据，缺 3 道及以上不补。"""
     procs = list(line.procedures) if line else []
     if before_idx < 1 or not procs:
         return []
     visited = _seq_visited_set(loc)
     reissue_map = _seq_reissue_map(loc)
     resend_max = max(1, int(getattr(project, "resend_max", None) or 10))
+    after_sec = max(0, int(getattr(project, "reissue_after_sec", None) or 10))
+    before_sec = max(0, int(getattr(project, "reissue_before_sec", None) or 10))
+    when_aware = aware(when) or now_utc()
+    last_by_idx: dict[int, datetime] = {}
     done: list[str] = []
+    to_fill: list[int] = []
+
+    def _cache_last(idx: int, proc) -> Optional[datetime]:
+        if idx in last_by_idx:
+            return last_by_idx[idx]
+        t = last_proc_push_time(db, project, trolley, loc, line, proc)
+        if t is not None:
+            last_by_idx[idx] = t
+        return t
+
     for i in range(min(before_idx, len(procs))):
         proc = procs[i]
         key = proc_key(proc.code, proc.name)
         if key in visited:
+            _cache_last(i, proc)
             continue
         if pushed_proc_this_production(db, project, trolley, loc, line, proc):
             mark_real_proc_visit(loc, proc)
             reissue_map = _seq_reissue_map(loc)
+            _cache_last(i, proc)
             write_log(
                 db,
                 project.id,
@@ -442,10 +518,56 @@ def reissue_missing_procs(
                 f"台车 {trolley.tz} 缺失工序 {proc.name} 连续补发已达上限 {resend_max}，跳过",
             )
             continue
-        area = proc.areas[0] if getattr(proc, "areas", None) else None
-        if not area:
+        if not (getattr(proc, "areas", None) or []):
             continue
-        count += 1
+        to_fill.append(i)
+
+    # 连续缺失分段：缺 3 道及以上整段不补；缺 1/2 道锚定上下工序时间
+    groups: list[list[int]] = []
+    for i in to_fill:
+        if groups and groups[-1][-1] + 1 == i:
+            groups[-1].append(i)
+        else:
+            groups.append([i])
+
+    planned: dict[int, tuple[datetime, datetime]] = {}
+    cycle_start = aware(getattr(loc, "cycle_started_at", None))
+    skip_fill: set[int] = set()
+    for group in groups:
+        if len(group) >= 3:
+            names = "、".join(procs[i].name for i in group)
+            write_log(
+                db,
+                project.id,
+                "信息",
+                f"台车 {trolley.tz} 连续缺失 {len(group)} 道工序（{names}），按规则不补发",
+            )
+            skip_fill.update(group)
+            continue
+        first, last = group[0], group[-1]
+        if first > 0:
+            left = _cache_last(first - 1, procs[first - 1]) or cycle_start
+        else:
+            left = cycle_start
+        if left is None:
+            left = when_aware - timedelta(seconds=after_sec + before_sec + max(len(group), 1))
+        if last + 1 < before_idx:
+            right = _cache_last(last + 1, procs[last + 1]) or when_aware
+        else:
+            right = when_aware
+        for idx, pair in zip(
+            group,
+            _plan_reissue_pair_times(left, right, after_sec, before_sec, len(group)),
+        ):
+            planned[idx] = pair
+
+    for i in to_fill:
+        if i in skip_fill or i not in planned:
+            continue
+        proc = procs[i]
+        key = proc_key(proc.code, proc.name)
+        t1, t2 = planned[i]
+        count = int(reissue_map.get(key, 0)) + 1
         reissue_map[key] = count
         for area_row in getattr(proc, "areas", None) or []:
             area_row.reissue_count = count
@@ -458,13 +580,16 @@ def reissue_missing_procs(
             area_code=area.code,
             area_name=area.name,
         )
-        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", when)
-        touch_area_seen(area, when, trolley.tz)
+        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", t1)
+        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", t2)
+        last_by_idx[i] = t2
+        touch_area_seen(area, t2, trolley.tz)
         write_log(
             db,
             project.id,
             "信息",
-            f"台车 {trolley.tz} 缺失工序自动补发：{line.name}·{proc.name}·{area.code}（连续补发×{count}）",
+            f"台车 {trolley.tz} 缺失工序自动补发：{line.name}·{proc.name}·{area.code}"
+            f"（连续补发×{count}，{fmt_local(t1)} / {fmt_local(t2)}）",
         )
         done.append(key)
     loc.seq_reissue = reissue_map
@@ -913,6 +1038,7 @@ def apply_place(
 
 
 def on_location_updated(db: Session, project: Project, trolley: Trolley, loc: LatestLocation, test: bool = False) -> None:
+    """位置变化只更新本地看板；客户侧改为 keep_tick 周期上传，不再立刻建「实时上报」。"""
     loc.unassigned = False
     loc.kind = loc.kind or "实时上报"
     loc.source = loc.source or "auto"
@@ -921,17 +1047,6 @@ def on_location_updated(db: Session, project: Project, trolley: Trolley, loc: La
     area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
     touch_area_seen(area, when, trolley.tz)
     occupy_area(db, project, trolley, loc)
-    create_push(
-        db,
-        project,
-        trolley,
-        loc,
-        loc.kind or "实时上报",
-        loc.source or "auto",
-        test,
-        loc.sport_state,
-        when,
-    )
 
 
 def assigned_on(
@@ -1167,56 +1282,24 @@ def test_tick(db: Session, project: Project) -> None:
 
 
 def keep_tick(db: Session, project: Project, test: bool) -> None:
+    """按配置间隔，以当前看板位置周期上传客户（不再依赖位置变化时的即时实时上报）。"""
     n = 0
     now = now_utc()
     for t in project.trolleys:
         loc = loc_of(db, project, t)
         if loc.unassigned or not loc.area_code:
             continue
-        last = last_push(db, project.id, t.tz, test=bool(test))
         state_cn = movement_status(loc.identify_time)
         area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
         touch_area_seen(area, now, t.tz)
-        if test:
-            create_push(db, project, t, loc, "保持推送", "auto", True, state_cn, now)
-            n += 1
-            continue
-        if not last:
-            continue
-        rec = PushRecord(
-            project_id=project.id,
-            trolley_tz=last.trolley_tz,
-            seat_name=last.seat_name,
-            line_code=last.line_code,
-            proc_code=last.proc_code,
-            proc_name=last.proc_name,
-            area_code=last.area_code,
-            area_name=last.area_name or "",
-            sport_state=sport_db(state_cn),
-            source="auto",
-            kind="保持推送",
-            test=bool(test),
-            payload=replace_sport_state(replace_identify_time(last.payload, now), state_cn),
-            status="pending",
-            identify_time=now,
-            ref_id=last.id,
-        )
-        db.add(rec)
-        db.flush()
-        if test:
-            project.test_made = int(project.test_made or 0) + 1
-        deliver(db, project, rec, force=False)
+        create_push(db, project, t, loc, "保持推送", "auto", bool(test), state_cn, now)
         n += 1
     if n:
         write_log(
             db,
             project.id,
             "成功",
-            (
-                f"测试台座推送：按当前看板位置向客户接口上报 {n} 条（间隔 {keep_label(project)}）"
-                if test
-                else f"定时保持推送：位置未变，复制上一条记录、更新识别时间与运动状态续推 {n} 条（间隔 {keep_label(project)}）"
-            ),
+            f"{'测试台座推送' if test else '定时周期推送'}：按当前看板位置上报 {n} 条（间隔 {keep_label(project)}）",
         )
         _dbg("keep-tick", {"pid": project.pid, "n": n, "test": bool(test)}, "F", "runtime.py:keep_tick")
 

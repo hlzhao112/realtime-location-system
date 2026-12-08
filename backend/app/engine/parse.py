@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from types import SimpleNamespace
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -153,7 +152,6 @@ def apply_report(
 ) -> dict:
     from .runtime import (
         begin_production,
-        create_push,
         ensure_cycle_start,
         find_line,
         find_proc_named,
@@ -225,26 +223,6 @@ def apply_report(
         tgt_idx = proc_index(hist_line, hit.proc_code, hit.proc_name) if hist_line else -1
         if same_line and hist_proc is not None and cur_idx >= 0 and 0 <= tgt_idx < cur_idx:
             mark_real_proc_visit(loc, hist_proc)
-            snap = SimpleNamespace(
-                line_code=hit.line_code,
-                line_name=hit.line_name,
-                proc_code=hit.proc_code,
-                proc_name=hit.proc_name,
-                area_code=hit.area_code,
-                area_name=hit.area_name,
-            )
-            cn = movement_status(when)
-            create_push(
-                db,
-                project,
-                trolley,
-                snap,
-                "实时上报",
-                "auto",
-                test,
-                "moving" if cn == "运动" else "still",
-                when,
-            )
             write_log(
                 db,
                 project.id,
@@ -338,7 +316,7 @@ def apply_report(
     update_seq_guard(loc, line, proc)
     db.flush()
     if same_place:
-        # 位置未变：不立刻上传客户。由保持推送按配置间隔（默认 10 分钟）续推。
+        # 位置未变：只刷新本地；客户侧统一由周期推送上报。
         area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
         touch_area_seen(area, when, trolley.tz)
         return {
@@ -351,6 +329,7 @@ def apply_report(
             "seqGuard": bool(loc.seq_guard),
             "reissue": int(loc.reissue or 0),
         }
+    # 位置变化：更新占用等本地状态，不立刻建「实时上报」，改由 keep_tick 周期上传。
     after_location_updated(db, project, trolley, loc, ctx)
     return {
         "ok": True,

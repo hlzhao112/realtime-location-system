@@ -103,6 +103,8 @@ class CfgOut(BaseModel):
     offline: float = 0.5
     batch: int = 20
     resendMax: int = 10
+    reissueAfterSec: int = 10
+    reissueBeforeSec: int = 10
     retry: int = 3
     logClean: int = 30
     keepSec: int = 600
@@ -156,6 +158,8 @@ class ProjectSaveIn(BaseModel):
     offline: float = 0.5
     batch: int = 20
     resendMax: int = 10
+    reissueAfterSec: int = 10
+    reissueBeforeSec: int = 10
     retry: int = 3
     logClean: int = 30
     keepSec: int = 600

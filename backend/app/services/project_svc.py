@@ -125,6 +125,8 @@ def to_out(db: Session, p: Project, ingest_once: str | None = None) -> ProjectOu
         offline=p.offline,
         batch=p.batch,
         resendMax=p.resend_max,
+        reissueAfterSec=max(int(getattr(p, "reissue_after_sec", 10) or 10), 0),
+        reissueBeforeSec=max(int(getattr(p, "reissue_before_sec", 10) or 10), 0),
         retry=p.retry,
         logClean=p.log_clean,
         keepSec=int(p.keep_sec or 600),
@@ -232,6 +234,8 @@ def apply_save(db: Session, p: Project, data) -> None:
     p.offline = data.offline
     p.batch = data.batch
     p.resend_max = data.resendMax
+    p.reissue_after_sec = max(int(getattr(data, "reissueAfterSec", None) or getattr(p, "reissue_after_sec", 10) or 10), 0)
+    p.reissue_before_sec = max(int(getattr(data, "reissueBeforeSec", None) or getattr(p, "reissue_before_sec", 10) or 10), 0)
     p.retry = data.retry
     p.log_clean = data.logClean
     p.keep_sec = max(int(getattr(data, "keepSec", None) or p.keep_sec or 600), 1)

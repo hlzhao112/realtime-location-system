@@ -167,7 +167,13 @@ function Step1({ draft, setDraft }) {
         <div className="fh"><span className="t">推送与容错</span></div>
         <div className="fb">
           <Field label="连续补发上限"><input className="input" type="number" value={c.resendMax} onChange={(e) => set("resendMax", e.target.value)} /></Field>
-          <Field label="保持推送间隔（秒）" hint="设备位置不变、无新上报时，复制上一条记录仅更新识别时间，按此间隔持续推送给客户。默认 600 秒（10 分钟）。测试模式仍用演示节奏。">
+          <Field label="补发·上一工序后（秒）" hint="相邻缺失工序补发第一条：时间 = 上一工序本轮最后一条推送时间 + 该秒数。默认 10 秒。">
+            <input className="input" type="number" min="0" value={c.reissueAfterSec ?? 10} onChange={(e) => set("reissueAfterSec", e.target.value)} />
+          </Field>
+          <Field label="补发·后一工序前（秒）" hint="相邻缺失工序补发第二条：时间 = 后一工序基准识别时间 − 该秒数。默认 10 秒。">
+            <input className="input" type="number" min="0" value={c.reissueBeforeSec ?? 10} onChange={(e) => set("reissueBeforeSec", e.target.value)} />
+          </Field>
+          <Field label="保持推送间隔（秒）" hint="按当前看板位置周期推送给客户的间隔。默认 600 秒（10 分钟）。">
             <input className="input" type="number" min="1" value={c.keepSec ?? 600} onChange={(e) => set("keepSec", e.target.value)} />
           </Field>
           <Field label="接口失败重试次数"><input className="input" type="number" value={c.retry} onChange={(e) => set("retry", e.target.value)} /></Field>

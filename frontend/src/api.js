@@ -149,11 +149,6 @@ export const api = {
   assets: (pid) => request(`/api/v1/projects/${pid}/assets`),
   exportAssetTrolleysUrl: (pid) => `/api/v1/projects/${pid}/assets/trolleys.xlsx`,
   exportAssetTagsUrl: (pid) => `/api/v1/projects/${pid}/assets/tags.xlsx`,
-  testStart: (pid) => request(`/api/v1/projects/${pid}/test/start`, { method: "POST" }),
-  testStop: (pid) => request(`/api/v1/projects/${pid}/test/stop`, { method: "POST" }),
-  testClear: (pid) => request(`/api/v1/projects/${pid}/test/clear`, { method: "POST" }),
-  testSpeed: (pid, mode) =>
-    request(`/api/v1/projects/${pid}/test/speed`, { method: "POST", body: JSON.stringify({ mode }) }),
   mqttStatus: () => request("/api/v1/mqtt/status"),
   mqttRaw: (pid = "", limit = 1000) =>
     request(`/api/v1/mqtt/raw?pid=${encodeURIComponent(pid)}&limit=${encodeURIComponent(limit)}`),

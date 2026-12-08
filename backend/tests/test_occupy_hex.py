@@ -192,15 +192,15 @@ class OccupyHexTests(unittest.TestCase):
             last = last.replace(tzinfo=timezone.utc)
         self.assertEqual(last, t0 + timedelta(minutes=2))
 
-    def test_same_place_does_not_push_until_keep_interval(self):
+    def test_location_change_does_not_push_until_keep_interval(self):
         p = self.project
         epc = "E2806894000040E1ECCC8C01"
         t0 = _now()
         apply_report(self.db, p, "R1", "", [epc], t0, None)
         apply_report(self.db, p, "R1", "", [epc], t0 + timedelta(seconds=2), None)
         pushes = self.db.scalars(select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")).all()
-        self.assertEqual(len(pushes), 1)
-        self.assertEqual(pushes[0].kind, "实时上报")
+        # 位置变化不再立刻实时上报，统一由周期推送上传客户
+        self.assertEqual(len(pushes), 0)
         loc = loc_of(self.db, p, self.trolleys[0])
         self.assertEqual(loc.area_code, "A11")
         seen = loc.identify_time

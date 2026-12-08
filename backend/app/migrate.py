@@ -21,6 +21,8 @@ EXTRA = {
         ("push_keep_month", "INTEGER DEFAULT 1"),
         ("hex_agg_min", "INTEGER DEFAULT 0"),
         ("inactive_days", "INTEGER DEFAULT 30"),
+        ("reissue_after_sec", "INTEGER DEFAULT 10"),
+        ("reissue_before_sec", "INTEGER DEFAULT 10"),
     ],
     "latest_locations": [
         ("kind", "VARCHAR(32) DEFAULT '实时上报'"),

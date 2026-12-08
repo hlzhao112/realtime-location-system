@@ -168,7 +168,6 @@ export default function Board({ project, toast, startWizard }) {
   const trolleys = board?.trolleys || [];
   const areaSeen = board?.areaSeen || {};
   const lines = project.lines || [];
-  const test = board?.test || { on: false, fast: true, mode: "fast", tick: 0, made: 0, recs: 0 };
   const stats = board?.stats || { lines: 0, procs: 0, areas: 0, online: 0, stale: 0, total: 0 };
   const offlineMin = board?.offlineMin || Math.round((project.cfg?.offline || 0.5) * 60);
 
@@ -420,27 +419,6 @@ export default function Board({ project, toast, startWizard }) {
     );
   }
 
-  function confirmClear() {
-    setModal(
-      <Modal title="清除测试数据" onClose={() => setModal(null)}
-        foot={
-          <>
-            <button className="btn" onClick={() => setModal(null)}>取消</button>
-            <button className="btn danger" onClick={async () => {
-              try {
-                const r = await api.testClear(pid);
-                setModal(null);
-                await load();
-                toast(`已清除 ${r.pushes || 0} 条测试记录`, "测试数据");
-              } catch (e) { toast(e.message); }
-            }}>确认清除</button>
-          </>
-        }>
-        <div className="alert err">将按<b>「测试」标识</b>删除本项目由测试模式生成的推送记录与模拟原始数据，<b>不可恢复</b>。{test.on ? "当前测试仍在运行，将先停止测试。" : ""}</div>
-      </Modal>
-    );
-  }
-
   return (
     <div>
       <div className="kicker">模块 E · 项目内部</div>
@@ -476,36 +454,9 @@ export default function Board({ project, toast, startWizard }) {
               </Modal>
             );
           }}>手动批量推送</button>
-          <button className={"btn sm " + (test.on ? "danger" : "primary")} onClick={() => {
-            // #region agent log
-            fetch("http://127.0.0.1:7259/ingest/42287c2f-2aca-4b5e-a241-93e737ef8f41", { method: "POST", headers: { "Content-Type": "application/json", "X-Debug-Session-Id": "537a1e" }, body: JSON.stringify({ sessionId: "537a1e", runId: "post-fix", hypothesisId: "A,B", location: "Board.jsx:testBtn", message: "test-click", data: { turningOff: !!test.on, cursor: getComputedStyle(document.body).cursor }, timestamp: Date.now() }) }).catch(() => {});
-            // #endregion
-            run(
-              () => test.on ? api.testStop(pid) : api.testStart(pid),
-              test.on ? "测试模式已停止，已生成数据保留（可点「清除测试数据」清理）" : "测试模式已启动：已打开自动推送，测试数据将上传客户接口；看板按推进节奏走动，台座每 10 分钟再续推一次",
-              "测试模式"
-            );
-          }}>{test.on ? "■ 停止测试" : "▶ 测试"}</button>
-          <select className="input" style={{ width: 340, height: 32 }} value={test.mode || (test.fast ? "fast" : "real")} onChange={(e) => run(() => api.testSpeed(pid, e.target.value))}>
-            <option value="fast">演示加速 推进 6s / 台座推送 10 分钟</option>
-            <option value="real">真实节奏 推进 2min / 台座推送 10 分钟</option>
-            <option value="hour">慢速 推进 1 小时 / 台座推送 10 分钟</option>
-          </select>
-          {(test.made || test.recs) ? <button className="btn sm" onClick={confirmClear}>清除测试数据</button> : null}
         </div>
       </div>
-      <p className="sec-sub">上方看板由最新位置驱动：绿色＝{offlineMin} 分钟内在线，灰色＝停留超时；hover 台车可看最后上报时间与停留时长。可拖拽台车卡片手动标位（来源→手动·手动拖拽并触发一次推送）。下方推送记录含 <b>实时上报</b> / <b>保持推送</b> / <b>手动编辑 / 手动拖拽</b>。</p>
-
-      {(test.on || test.made || test.recs) ? (
-        <div className="testbar">
-          <span className={"tag " + (test.on ? "info" : "")}>{test.on ? "● 测试模式运行中" : "○ 测试模式已停止"}</span>
-          <span>推进节奏 <b>{test.advLabel}</b></span>
-          <span>台座推送 <b>{test.keepLabel}</b></span>
-          <span>已推进 <b>{test.tick}</b> 轮</span>
-          <span>测试记录 <b>{test.recs}</b> 条</span>
-          <span style={{ color: "var(--t3)" }}>规则：每台车从本产线第一道工序按序走到最后一道；单车模式下新车挤占会把旧车挤到同工序下一区域，中间工序末区域再挤到下一工序第一区域，首/末工序末区域进入空闲。多车模式不挤出。测试台座每 10 分钟把当前位置推到客户接口。</span>
-        </div>
-      ) : null}
+      <p className="sec-sub">上方看板由最新位置驱动：绿色＝{offlineMin} 分钟内在线，灰色＝停留超时；hover 台车可看最后上报时间与停留时长。可拖拽台车卡片手动标位（来源→手动·手动拖拽并触发一次推送）。位置变化不再立刻推客户，由周期推送按当前看板位置上报。下方推送记录含 <b>保持推送</b> / <b>连续补发</b> / <b>手动编辑 / 手动拖拽</b>。</p>
 
       {assetsOpen ? (
         <AssetDetails pid={pid} toast={toast} onClose={() => setAssetsOpen(false)} />

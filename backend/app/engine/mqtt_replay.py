@@ -1,8 +1,9 @@
 """重连后的积压回放过滤。
 
 电脑休眠唤醒或原始数据服务重启后，MQTT 会把未确认的历史报文成批补下。
-这些报文时间戳相同。窗口内一旦同一时间戳达到大批量，整批丢弃；
-窗口结束后恢复实时接收。MQTT 保留消息不进入这套判断。
+现场报文多数没有时间戳，仅靠“同一时间戳大批量”会漏拦。
+因此同时看到达速率：窗口内短时间涌入过多报文时，整批按积压丢弃；
+安静一段时间后恢复实时接收。MQTT 保留消息不进入这套判断。
 """
 
 from __future__ import annotations
@@ -35,17 +36,21 @@ def timestamp_key(ts, arrived: datetime) -> str:
 class ReplayGuard:
     def __init__(
         self,
-        burst: int = 30,
+        burst: int = 10,
         hold_sec: float = 1.0,
         min_sec: float = 5.0,
         quiet_sec: float = 2.0,
         max_sec: float = 120.0,
+        flood_count: int = 20,
+        flood_window_sec: float = 1.0,
     ):
         self.burst = max(2, int(burst))
         self.hold_sec = max(0.2, float(hold_sec))
         self.min_sec = max(0.0, float(min_sec))
         self.quiet_sec = max(0.2, float(quiet_sec))
         self.max_sec = max(self.min_sec, float(max_sec))
+        self.flood_count = max(3, int(flood_count))
+        self.flood_window_sec = max(0.2, float(flood_window_sec))
         self._lock = threading.Lock()
         self._armed_at: float | None = None
         self._last_drop_at: float | None = None
@@ -55,6 +60,8 @@ class ReplayGuard:
         self._dropped: set[str] = set()
         self._dropped_total = 0
         self._notice: str | None = None
+        self._arrivals: list[float] = []
+        self._flooding = False
 
     def arm(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
@@ -66,6 +73,8 @@ class ReplayGuard:
             self._last_seen.clear()
             self._dropped.clear()
             self._notice = None
+            self._arrivals.clear()
+            self._flooding = False
 
     def active(self, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
@@ -74,9 +83,11 @@ class ReplayGuard:
 
     def stats(self) -> dict:
         with self._lock:
+            now = time.monotonic()
             return {
-                "replay_active": self._armed_at is not None and self._window_open(time.monotonic()),
+                "replay_active": self._armed_at is not None and self._window_open(now),
                 "replay_dropped": self._dropped_total,
+                "replay_flooding": bool(self._flooding),
             }
 
     def offer(
@@ -97,7 +108,15 @@ class ReplayGuard:
         with self._lock:
             if not self._window_open(now):
                 self._armed_at = None
+                self._flooding = False
+                self._arrivals.clear()
                 return "accept", 0
+
+            self._note_arrival(now)
+            if self._flooding or len(self._arrivals) >= self.flood_count:
+                dropped = self._drop_flood(now, include_current=True)
+                return "drop", dropped
+
             key = timestamp_key(ts, arrived)
             if key in self._dropped:
                 self._last_drop_at = now
@@ -121,6 +140,17 @@ class ReplayGuard:
         """放出已确认不是积压的报文，并在窗口结束时清空暂存。"""
         now = time.monotonic() if now is None else now
         with self._lock:
+            self._prune_arrivals(now)
+            if self._flooding:
+                if self._arrivals or (
+                    self._last_drop_at is not None and now - self._last_drop_at < self.quiet_sec
+                ):
+                    # 洪峰未停：暂存也按积压丢掉，避免稍后被当成实时放出。
+                    if self._held:
+                        self._drop_flood(now, include_current=False)
+                    return [], None
+                self._flooding = False
+
             released: list[tuple[str, bytes | str | None]] = []
             for key, seen in list(self._last_seen.items()):
                 if key in self._dropped or self._counts.get(key, 0) >= self.burst:
@@ -140,6 +170,8 @@ class ReplayGuard:
                 self._held.clear()
                 self._last_seen.clear()
                 self._armed_at = None
+                self._flooding = False
+                self._arrivals.clear()
                 notice = self._notice
                 self._notice = None
             return released, notice
@@ -151,12 +183,42 @@ class ReplayGuard:
             return False
         if now - self._armed_at < self.min_sec:
             return True
+        if self._flooding:
+            return True
         if self._last_drop_at is not None and now - self._last_drop_at < self.quiet_sec:
             return True
         return False
 
+    def _note_arrival(self, now: float) -> None:
+        self._arrivals.append(now)
+        self._prune_arrivals(now)
+
+    def _prune_arrivals(self, now: float) -> None:
+        cutoff = now - self.flood_window_sec
+        if not self._arrivals:
+            return
+        self._arrivals = [t for t in self._arrivals if t >= cutoff]
+
+    def _drop_flood(self, now: float, *, include_current: bool) -> int:
+        self._flooding = True
+        n = 0
+        for key, items in list(self._held.items()):
+            n += len(items)
+            self._dropped.add(key)
+        self._held.clear()
+        self._last_seen.clear()
+        if include_current:
+            n += 1
+        self._last_drop_at = now
+        self._dropped_total += n
+        self._mark_notice()
+        return n
+
     def _mark_notice(self) -> None:
-        self._notice = f"MQTT 重连后丢弃积压报文 {self._dropped_total} 条（时间戳一致的批量回放），保留消息与实时数据继续接收"
+        self._notice = (
+            f"MQTT 重连后丢弃积压报文 {self._dropped_total} 条"
+            f"（同时间戳批量回放或短时到达洪峰），保留消息与实时数据继续接收"
+        )
 
 
 def replay_guard() -> ReplayGuard:
@@ -172,6 +234,8 @@ def replay_guard() -> ReplayGuard:
                 min_sec=settings.mqtt_replay_min_sec,
                 quiet_sec=settings.mqtt_replay_quiet_sec,
                 max_sec=settings.mqtt_replay_max_sec,
+                flood_count=settings.mqtt_replay_flood_count,
+                flood_window_sec=settings.mqtt_replay_flood_window_sec,
             )
         return _GUARD
 

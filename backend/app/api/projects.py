@@ -151,6 +151,8 @@ def copy_project(pid: str, body: CopyIn, db: Session = Depends(get_db)):
         offline=src.offline,
         batch=src.batch,
         resend_max=src.resend_max,
+        reissue_after_sec=int(getattr(src, "reissue_after_sec", 10) or 10),
+        reissue_before_sec=int(getattr(src, "reissue_before_sec", 10) or 10),
         retry=src.retry,
         log_clean=src.log_clean,
         keep_sec=src.keep_sec or 600,
@@ -206,6 +208,8 @@ def patch_cfg(pid: str, body: CfgPatchIn, db: Session = Depends(get_db)):
         "offline": "offline",
         "batch": "batch",
         "resendMax": "resend_max",
+        "reissueAfterSec": "reissue_after_sec",
+        "reissueBeforeSec": "reissue_before_sec",
         "retry": "retry",
         "logClean": "log_clean",
         "keepSec": "keep_sec",
@@ -245,6 +249,11 @@ def patch_cfg(pid: str, body: CfgPatchIn, db: Session = Depends(get_db)):
                 v = max(int(float(v or 0)), 0)
             except (TypeError, ValueError):
                 v = 0
+        if k in {"reissueAfterSec", "reissueBeforeSec"}:
+            try:
+                v = max(int(float(v if v is not None else 10)), 0)
+            except (TypeError, ValueError):
+                v = 10
         setattr(p, attr, v)
         n += 1
         if k == "name":

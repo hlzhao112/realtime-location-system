@@ -5,7 +5,15 @@ from app.engine.mqtt_replay import ReplayGuard, timestamp_key
 
 
 def guard() -> ReplayGuard:
-    return ReplayGuard(burst=5, hold_sec=1.0, min_sec=5.0, quiet_sec=2.0, max_sec=30.0)
+    return ReplayGuard(
+        burst=5,
+        hold_sec=1.0,
+        min_sec=5.0,
+        quiet_sec=2.0,
+        max_sec=30.0,
+        flood_count=100,
+        flood_window_sec=1.0,
+    )
 
 
 class ReplayGuardTests(unittest.TestCase):
@@ -88,6 +96,55 @@ class ReplayGuardTests(unittest.TestCase):
         self.assertEqual(decisions[-1], "drop")
         released, _notice = g.poll(16.0)
         self.assertEqual(released, [])
+
+    def test_arrival_flood_without_same_timestamp_is_discarded(self):
+        """现场报文常无时间戳。重连洪峰按到达速率丢弃，不能等同一秒凑满才拦。"""
+        g = ReplayGuard(
+            burst=50,
+            hold_sec=1.0,
+            min_sec=5.0,
+            quiet_sec=2.0,
+            max_sec=30.0,
+            flood_count=8,
+            flood_window_sec=1.0,
+        )
+        g.arm(0)
+        decisions = []
+        for i in range(12):
+            # 每条用不同时间戳，旧逻辑不会触发同戳 burst
+            ts = f"2026-11-05T10:00:{i:02d}Z"
+            decisions.append(g.offer(ts, f"dev/coo/D{i}", f"flood{i}", now=0.01 * i)[0])
+        self.assertTrue(all(d == "hold" for d in decisions[:7]))
+        self.assertEqual(decisions[7], "drop")
+        self.assertTrue(all(d == "drop" for d in decisions[7:]))
+        # 洪峰未停时 poll 不能把暂存放出去
+        released, _notice = g.poll(0.5)
+        self.assertEqual(released, [])
+        # 安静后恢复
+        released2, notice = g.poll(4.0)
+        self.assertEqual(released2, [])
+        self.assertIsNone(notice)
+        decision, _n = g.offer("2026-11-05T12:00:00Z", "dev/coo/LIVE", "live", now=4.5)
+        self.assertEqual(decision, "hold")
+        released3, _n2 = g.poll(5.6)
+        self.assertEqual([item[1] for item in released3], ["live"])
+
+    def test_flood_notice_mentions_rate(self):
+        g = ReplayGuard(
+            burst=50,
+            hold_sec=1.0,
+            min_sec=2.0,
+            quiet_sec=0.5,
+            max_sec=10.0,
+            flood_count=5,
+            flood_window_sec=1.0,
+        )
+        g.arm(0)
+        for i in range(6):
+            g.offer(f"ts-{i}", "dev/coo/X", f"x{i}", now=0.05 * i)
+        _released, notice = g.poll(3.0)
+        self.assertIsNotNone(notice)
+        self.assertIn("洪峰", notice or "")
 
 
 if __name__ == "__main__":

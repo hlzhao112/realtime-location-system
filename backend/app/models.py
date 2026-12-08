@@ -42,6 +42,8 @@ class Project(Base):
     offline: Mapped[float] = mapped_column(Float, default=0.5)
     batch: Mapped[int] = mapped_column(Integer, default=20)
     resend_max: Mapped[int] = mapped_column(Integer, default=10)
+    reissue_after_sec: Mapped[int] = mapped_column(Integer, default=10)
+    reissue_before_sec: Mapped[int] = mapped_column(Integer, default=10)
     retry: Mapped[int] = mapped_column(Integer, default=3)
     log_clean: Mapped[int] = mapped_column(Integer, default=30)
     keep_sec: Mapped[int] = mapped_column(Integer, default=600)

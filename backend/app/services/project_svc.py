@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+
+BEIJING = timezone(timedelta(hours=8))
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -110,7 +112,11 @@ def last_push_text(db: Session, project_id: int) -> str:
     )
     if not loc or not loc.updated_at:
         return "—"
-    return loc.updated_at.astimezone().strftime("%Y-%m-%d %H:%M")
+    dt = loc.updated_at
+    # SQLite 常存成无时区的 UTC；先按 UTC 解析，再转北京时间显示
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(BEIJING).strftime("%Y-%m-%d %H:%M")
 
 
 def to_out(db: Session, p: Project, ingest_once: str | None = None) -> ProjectOut:

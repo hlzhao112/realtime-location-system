@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-in-production"
     access_token_expire_hours: int = 12
     admin_username: str = "admin"
-    admin_password: str = "omada2026"
+    admin_password: str = "twxn@2026"
 
     database_url: str = "sqlite:///./trolley.db"
     redis_url: str = "redis://localhost:6379/0"

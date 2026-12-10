@@ -140,7 +140,8 @@ def _fmt_event_ts(dt: datetime | None) -> str:
         return "—"
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    local = dt.astimezone()
+    # 与看板/原始数据一致：按北京时间展示
+    local = dt.astimezone(timezone(timedelta(hours=8)))
     return local.strftime("%Y-%m-%d %H:%M:%S") + f".{local.microsecond // 1000:03d}"
 
 
@@ -258,6 +259,8 @@ def ingest_mqtt_message(
                     when,
                     None,
                     test=False,
+                    # 保留消息/回补：同位置不刷新识别时间，避免重启后看板时间全被刷成同一秒
+                    refresh_seen=not retain,
                 )
             db.commit()
         else:

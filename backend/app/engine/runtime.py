@@ -23,6 +23,7 @@ LOCK = threading.Lock()
 _DEFER_HTTP = False
 PENDING_OUTBOUND: list[int] = []
 OUTBOUND_Q: queue.Queue[int] = queue.Queue()
+BEIJING = timezone(timedelta(hours=8))
 
 
 def _dbg(message: str, data: dict, hid: str, loc: str) -> None:
@@ -67,10 +68,11 @@ def aware(dt: Optional[datetime]) -> Optional[datetime]:
 
 
 def fmt_local(dt: Optional[datetime], ms: bool = False) -> str:
+    """统一按北京时间展示（服务器若在 UTC，astimezone() 会少 8 小时）。"""
     dt = aware(dt)
     if not dt:
         return "—"
-    local = dt.astimezone()
+    local = dt.astimezone(BEIJING)
     base = local.strftime("%Y-%m-%d %H:%M:%S")
     if ms:
         return f"{base}.{local.microsecond // 1000:03d}"
@@ -420,11 +422,12 @@ def _plan_reissue_pair_times(
     before_sec: int,
     count: int,
 ) -> list[tuple[datetime, datetime]]:
-    """按缺失工序数分配补发时间。
+    """按缺失工序数分配补发时间（进入后道时触发，后道本身走实时上报）。
 
-    缺 1 道：2 条 = 上道后 after、下道前 before。
-    缺 2 道：4 条 = 第一道取上道后 after，第二道取下道前 before，中间两条均分。
-    缺 3 道及以上：不调用本函数（上层直接跳过）。
+    缺 1 道：2 条 = 上一道最后时间 + after，后道识别时间 − before。
+    缺 2 道：4 条 = 第一道首条 = 上一道 + after；第二道末条 = 后道 − before；
+                 中间两条（第一道第二条、第二道第一条）在首尾之间三等分均分。
+    缺 3 道及以上：不调用本函数（上层按现场错误直接跳过）。
 
     若上一锚点缺失、或与下道基准重合/过近（例如本轮刚以 when 启动），
     则相对下道基准向前合成足够窗口，避免多条补发时间被压成同一秒。
@@ -470,13 +473,12 @@ def reissue_missing_procs(
     when: datetime,
     test: bool = False,
 ) -> list[str]:
-    """进入第 2 道及以后时，按缺失工序数补发：缺 1/2 道补数据，缺 3 道及以上不补。"""
+    """进入第 2 道及以后时，按缺失工序数补发：缺 1/2 道补数据，缺 3 道及以上视为现场错误不补。"""
     procs = list(line.procedures) if line else []
     if before_idx < 1 or not procs:
         return []
     visited = _seq_visited_set(loc)
     reissue_map = _seq_reissue_map(loc)
-    resend_max = max(1, int(getattr(project, "resend_max", None) or 10))
     after_sec = max(0, int(getattr(project, "reissue_after_sec", None) or 10))
     before_sec = max(0, int(getattr(project, "reissue_before_sec", None) or 10))
     when_aware = aware(when) or now_utc()
@@ -509,15 +511,7 @@ def reissue_missing_procs(
                 f"台车 {trolley.tz} 本轮生产已有 {line.name}·{proc.name} 的记录，不再补发",
             )
             continue
-        count = int(reissue_map.get(key, 0))
-        if count >= resend_max:
-            write_log(
-                db,
-                project.id,
-                "信息",
-                f"台车 {trolley.tz} 缺失工序 {proc.name} 连续补发已达上限 {resend_max}，跳过",
-            )
-            continue
+        # 「连续补发上限」仅用于看板标红告警，达到后仍继续补发
         if not (getattr(proc, "areas", None) or []):
             continue
         to_fill.append(i)
@@ -540,7 +534,7 @@ def reissue_missing_procs(
                 db,
                 project.id,
                 "信息",
-                f"台车 {trolley.tz} 连续缺失 {len(group)} 道工序（{names}），按规则不补发",
+                f"台车 {trolley.tz} 连续缺失 {len(group)} 道工序（{names}），视为现场错误不补发",
             )
             skip_fill.update(group)
             continue
@@ -1026,7 +1020,7 @@ def apply_place(
                     device_id=trolley.reader,
                     hex_data=store,
                     epcs=epcs,
-                    report_day=when.astimezone().strftime("%Y-%m-%d"),
+                    report_day=when.astimezone(BEIJING).strftime("%Y-%m-%d"),
                     test=test,
                     ts=when,
                 )
@@ -1038,7 +1032,7 @@ def apply_place(
 
 
 def on_location_updated(db: Session, project: Project, trolley: Trolley, loc: LatestLocation, test: bool = False) -> None:
-    """位置变化只更新本地看板；客户侧改为 keep_tick 周期上传，不再立刻建「实时上报」。"""
+    """位置变化立刻建「实时上报」；停留期间由 keep_tick 按间隔周期上传。"""
     loc.unassigned = False
     loc.kind = loc.kind or "实时上报"
     loc.source = loc.source or "auto"
@@ -1047,6 +1041,18 @@ def on_location_updated(db: Session, project: Project, trolley: Trolley, loc: La
     area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
     touch_area_seen(area, when, trolley.tz)
     occupy_area(db, project, trolley, loc)
+    state = loc.sport_state or movement_status(when)
+    create_push(
+        db,
+        project,
+        trolley,
+        loc,
+        loc.kind or "实时上报",
+        loc.source or "auto",
+        test,
+        state,
+        when,
+    )
 
 
 def assigned_on(
@@ -1282,7 +1288,11 @@ def test_tick(db: Session, project: Project) -> None:
 
 
 def keep_tick(db: Session, project: Project, test: bool) -> None:
-    """按配置间隔，以当前看板位置周期上传客户（不再依赖位置变化时的即时实时上报）。"""
+    """按配置间隔，以当前看板位置周期上传（位置变化已有实时上报，此处为后续保持）。
+
+    不刷新区域 last_identify_time：看板「间隔」应反映真实 RFID 识别，
+    否则每次周期推送会把有车区域的时间全部刷成同一时刻。
+    """
     n = 0
     now = now_utc()
     for t in project.trolleys:
@@ -1290,8 +1300,6 @@ def keep_tick(db: Session, project: Project, test: bool) -> None:
         if loc.unassigned or not loc.area_code:
             continue
         state_cn = movement_status(loc.identify_time)
-        area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
-        touch_area_seen(area, now, t.tz)
         create_push(db, project, t, loc, "保持推送", "auto", bool(test), state_cn, now)
         n += 1
     if n:
@@ -1686,6 +1694,7 @@ def board_payload(db: Session, project: Project) -> dict:
         "push": project.push_enabled,
         "monitor": project.monitor_enabled,
         "offlineMin": int(offline_minutes(project)),
+        "resendMax": max(1, int(getattr(project, "resend_max", None) or 10)),
         "ready": bool(project.lines and project.trolleys),
         "tplCustom": project.tpl_custom,
         "trolleys": cards,
@@ -1972,7 +1981,7 @@ def raw_payload(
     record_to: str = "",
 ) -> dict:
     now = now_utc()
-    today = now.astimezone().strftime("%Y-%m-%d")
+    today = now.astimezone(BEIJING).strftime("%Y-%m-%d")
     qn = (q or "").upper()
     place_cache: dict[tuple, dict] = {}
 

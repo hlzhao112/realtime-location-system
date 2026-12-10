@@ -256,6 +256,8 @@ table.tb.raw-tb{table-layout:fixed}
 .area-slot .an-ago.left{opacity:.9}
 .area-slot .an-reissue{display:inline-flex;align-items:center;height:18px;padding:0 7px;border-radius:999px;font-size:10px;font-weight:700;color:var(--t3);border:1px solid var(--line);background:var(--paper);white-space:nowrap;flex:none}
 .area-slot .an-reissue.on{color:var(--info);border-color:rgba(0,105,203,.4);background:rgba(0,105,203,.1)}
+.area-slot .an-reissue.over{color:var(--danger);border-color:rgba(238,56,92,.45);background:rgba(238,56,92,.1)}
+.tz .m .reissue-over{color:var(--danger);font-weight:700}
 .area-slot .an-right{display:none}
 .area-slot.empty{display:flex;align-items:center;justify-content:center;color:var(--t3)}
 .area-slot.dragover,.proc.dragover{background:rgba(0,168,112,.06);outline:1px dashed var(--brand);outline-offset:-3px}

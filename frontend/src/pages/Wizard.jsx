@@ -166,7 +166,9 @@ function Step1({ draft, setDraft }) {
       <div className="fieldset">
         <div className="fh"><span className="t">推送与容错</span></div>
         <div className="fb">
-          <Field label="连续补发上限"><input className="input" type="number" value={c.resendMax} onChange={(e) => set("resendMax", e.target.value)} /></Field>
+          <Field label="连续补发上限" hint="达到后看板「连续补发」标红告警，但仍继续补发；真实识别后次数清零会恢复原样式。">
+            <input className="input" type="number" value={c.resendMax} onChange={(e) => set("resendMax", e.target.value)} />
+          </Field>
           <Field label="补发·上一工序后（秒）" hint="相邻缺失工序补发第一条：时间 = 上一工序本轮最后一条推送时间 + 该秒数。默认 10 秒。">
             <input className="input" type="number" min="0" value={c.reissueAfterSec ?? 10} onChange={(e) => set("reissueAfterSec", e.target.value)} />
           </Field>

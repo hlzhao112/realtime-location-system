@@ -111,7 +111,7 @@ function Basic({ p, setProject, toast, setModal, goMap }) {
       </div>
       <div className="card mb12">
         <div className="sec-h">推送与容错</div>
-        <div className="grid g4">{kv("连续补发上限", c.resendMax)}{kv("补发·上一工序后", (c.reissueAfterSec ?? 10) + " 秒")}{kv("补发·后一工序前", (c.reissueBeforeSec ?? 10) + " 秒")}{kv("保持推送间隔", (c.keepSec || 600) + " 秒")}{kv("接口失败重试次数", c.retry)}{kv("日志自动清理", c.logClean + " 天")}{kv("自动推送", p.push ? "运行中" : "已停止")}</div>
+        <div className="grid g4">{kv("连续补发上限", `${c.resendMax}（达限标红，仍补发）`)}{kv("补发·上一工序后", (c.reissueAfterSec ?? 10) + " 秒")}{kv("补发·后一工序前", (c.reissueBeforeSec ?? 10) + " 秒")}{kv("保持推送间隔", (c.keepSec || 600) + " 秒")}{kv("接口失败重试次数", c.retry)}{kv("日志自动清理", c.logClean + " 天")}{kv("自动推送", p.push ? "运行中" : "已停止")}</div>
       </div>
       <div className="card">
         <div className="sec-h">客户平台接口与鉴权</div>

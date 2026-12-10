@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -149,6 +149,8 @@ def apply_report(
     ts: datetime | None,
     sport_state: str | None,
     test: bool = False,
+    *,
+    refresh_seen: bool = True,
 ) -> dict:
     from .runtime import (
         begin_production,
@@ -179,7 +181,7 @@ def apply_report(
                 device_id=device_id,
                 hex_data=hex_store,
                 epcs=parsed_epcs,
-                report_day=when.astimezone().strftime("%Y-%m-%d"),
+                report_day=when.astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d"),
                 test=test,
                 ts=when,
             )
@@ -298,6 +300,10 @@ def apply_report(
     if advancing and tgt_idx >= 1 and line:
         reissue_missing_procs(db, project, trolley, loc, line, tgt_idx, when, test=test)
 
+    # retain/回补同位置：不刷新识别时间，避免服务重启后全场台座被刷成同一秒
+    keep_identify = bool(same_place and not refresh_seen and getattr(loc, "identify_time", None))
+    identify_at = loc.identify_time if keep_identify else ctx.identify_time
+
     loc.line_code = ctx.line_code
     loc.line_name = hit.line_name
     loc.proc_code = ctx.proc_code
@@ -311,14 +317,15 @@ def apply_report(
     loc.kind = ctx.kind
     loc.test = ctx.test
     loc.unassigned = False
-    loc.identify_time = ctx.identify_time
+    loc.identify_time = identify_at
     mark_real_proc_visit(loc, proc)
     update_seq_guard(loc, line, proc)
     db.flush()
     if same_place:
         # 位置未变：只刷新本地；客户侧统一由周期推送上报。
         area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
-        touch_area_seen(area, when, trolley.tz)
+        if refresh_seen:
+            touch_area_seen(area, identify_at, trolley.tz)
         return {
             "ok": True,
             "kept": True,
@@ -329,7 +336,7 @@ def apply_report(
             "seqGuard": bool(loc.seq_guard),
             "reissue": int(loc.reissue or 0),
         }
-    # 位置变化：更新占用等本地状态，不立刻建「实时上报」，改由 keep_tick 周期上传。
+    # 位置变化：立刻「实时上报」，后续停留由 keep_tick 周期上传。
     after_location_updated(db, project, trolley, loc, ctx)
     return {
         "ok": True,

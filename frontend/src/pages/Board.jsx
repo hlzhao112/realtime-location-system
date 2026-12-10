@@ -66,12 +66,14 @@ function HeaderFilter({ value, onChange, options, placeholder }) {
   );
 }
 
-function TzCard({ t, list, onDragStart }) {
+function TzCard({ t, list, onDragStart, resendMax = 10 }) {
   const stale = !t.online;
   const mins = t.mins == null ? "—" : t.mins;
   const areaText = String(t.areaName || "").trim() || "-";
   const stay = formatStay(mins);
-  const tip = `最后上报 ${t.last || "—"} · ${stale ? "停留" : "在线"} ${stay}${t.areaCode ? " · 区域 " + areaText : ""}${t.reissue ? " · 连续补发×" + t.reissue : ""} · 来源 ${t.src}`;
+  const reissueN = Number(t.reissue || 0) || 0;
+  const reissueOver = reissueN >= resendMax;
+  const tip = `最后上报 ${t.last || "—"} · ${stale ? "停留" : "在线"} ${stay}${t.areaCode ? " · 区域 " + areaText : ""}${reissueN ? " · 连续补发×" + reissueN + (reissueOver ? "（已达上限）" : "") : ""} · 来源 ${t.src}`;
   return (
     <div
       className={"tz" + (stale ? " stale" : "") + (t.test ? " tmk" : "")}
@@ -90,7 +92,9 @@ function TzCard({ t, list, onDragStart }) {
       <div className={"m" + (stale ? " warn" : "")}>
         {stale ? "停留 " : "在线 "}
         {stay}
-        {t.reissue ? ` · 补发×${t.reissue}` : ""}
+        {reissueN ? (
+          <span className={reissueOver ? "reissue-over" : ""}>{` · 补发×${reissueN}`}</span>
+        ) : null}
         {t.src === "手动" ? " · 手动" : ""}
         {t.test ? <> · <span className="mk">测试</span></> : null}
         {list ? ` · ${t.reader}` : ""}
@@ -170,6 +174,7 @@ export default function Board({ project, toast, startWizard }) {
   const lines = project.lines || [];
   const stats = board?.stats || { lines: 0, procs: 0, areas: 0, online: 0, stale: 0, total: 0 };
   const offlineMin = board?.offlineMin || Math.round((project.cfg?.offline || 0.5) * 60);
+  const resendMax = Math.max(1, Number(board?.resendMax ?? project.cfg?.resendMax ?? 10) || 10);
 
   const byLine = useMemo(() => {
     const map = {};
@@ -456,7 +461,7 @@ export default function Board({ project, toast, startWizard }) {
           }}>手动批量推送</button>
         </div>
       </div>
-      <p className="sec-sub">上方看板由最新位置驱动：绿色＝{offlineMin} 分钟内在线，灰色＝停留超时；hover 台车可看最后上报时间与停留时长。可拖拽台车卡片手动标位（来源→手动·手动拖拽并触发一次推送）。位置变化不再立刻推客户，由周期推送按当前看板位置上报。下方推送记录含 <b>保持推送</b> / <b>连续补发</b> / <b>手动编辑 / 手动拖拽</b>。</p>
+      <p className="sec-sub">上方看板由最新位置驱动：绿色＝{offlineMin} 分钟内在线，灰色＝停留超时；hover 台车可看最后上报时间与停留时长。可拖拽台车卡片手动标位（来源→手动·手动拖拽并触发一次推送）。位置变化立刻 <b>实时上报</b>，停留期间再按间隔 <b>保持推送</b>。下方推送记录含 <b>实时上报</b> / <b>保持推送</b> / <b>连续补发</b> / <b>手动编辑 / 手动拖拽</b>。</p>
 
       {assetsOpen ? (
         <AssetDetails pid={pid} toast={toast} onClose={() => setAssetsOpen(false)} />
@@ -495,12 +500,18 @@ export default function Board({ project, toast, startWizard }) {
                             const hasSeen = !!(last && last !== "—") || ago != null;
                             const tipTz = occ?.tz || remembered?.tz || "";
                             const reissueN = Number(remembered?.reissue || 0) || 0;
+                            const reissueOver = reissueN >= resendMax;
                             return (
                               <div className="area-slot" key={a.id} {...dropOn(l, g, a)}>
                                 <div className="an">
                                   <div className="an-main">
                                     <span className="an-name">{String(a.name || "").trim() || "-"}</span>
-                                    <span className={"an-reissue" + (reissueN > 0 ? " on" : "")} title={`该工序连续补发 ${reissueN} 次`}>
+                                    <span
+                                      className={"an-reissue" + (reissueOver ? " over" : reissueN > 0 ? " on" : "")}
+                                      title={reissueOver
+                                        ? `该工序连续补发 ${reissueN} 次，已达上限 ${resendMax}（仍继续补发）`
+                                        : `该工序连续补发 ${reissueN} 次`}
+                                    >
                                       连续补发×{reissueN}
                                     </span>
                                   </div>
@@ -515,7 +526,7 @@ export default function Board({ project, toast, startWizard }) {
                                     <span className="an-ago idle">空闲</span>
                                   )}
                                 </div>
-                                {here.map((t) => <TzCard key={t.tz} t={t} />)}
+                                {here.map((t) => <TzCard key={t.tz} t={t} resendMax={resendMax} />)}
                               </div>
                             );
                           }) : (
@@ -530,7 +541,7 @@ export default function Board({ project, toast, startWizard }) {
                   {un.length ? (
                     <div className="unassigned">
                       <span className="lb">未分配</span>
-                      {un.map((t) => <TzCard key={t.tz} t={t} />)}
+                      {un.map((t) => <TzCard key={t.tz} t={t} resendMax={resendMax} />)}
                     </div>
                   ) : null}
                 </div>
@@ -555,7 +566,7 @@ export default function Board({ project, toast, startWizard }) {
                 <div className="l">停留超时</div>
               </div>
             </div>
-            <div className="tz-list">{trolleys.map((t) => <TzCard key={t.tz} t={t} list />)}</div>
+            <div className="tz-list">{trolleys.map((t) => <TzCard key={t.tz} t={t} list resendMax={resendMax} />)}</div>
           </aside>
         </div>
       )}

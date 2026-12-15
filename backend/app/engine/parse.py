@@ -291,13 +291,15 @@ def apply_report(
         and (loc.area_code or "") == (ctx.area_code or "")
     )
 
+    restarted = False
     if line and production_restart(loc, line, ctx.line_code, ctx.proc_code, hit.proc_name):
         begin_production(loc, when)
+        restarted = True
     elif line:
         ensure_cycle_start(db, project, trolley, loc, line, when)
 
-    # 进入第 2 道及以后的新工序前，对本次生产还没有的前置工序自动补发
-    if advancing and tgt_idx >= 1 and line:
+    # 向前推进，或新开一轮且落在第 2 道及以后：立刻补前置缺失
+    if line and tgt_idx >= 1 and (advancing or restarted):
         reissue_missing_procs(db, project, trolley, loc, line, tgt_idx, when, test=test)
 
     # retain/回补同位置：不刷新识别时间，避免服务重启后全场台座被刷成同一秒

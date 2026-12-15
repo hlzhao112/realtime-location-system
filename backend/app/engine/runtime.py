@@ -984,10 +984,18 @@ def apply_place(
 ) -> LatestLocation:
     when = identify_time or now_utc()
     loc = loc_of(db, project, trolley)
+    tgt_idx = proc_index(line, proc.code, proc.name) if line else -1
+    cur_idx = proc_index(line, loc.proc_code, loc.proc_name) if line and loc.proc_code else -1
+    advancing = tgt_idx >= 0 and (cur_idx < 0 or tgt_idx > cur_idx)
+    restarted = False
     if production_restart(loc, line, line.code, proc.code, proc.name):
         begin_production(loc, when)
+        restarted = True
     else:
         ensure_cycle_start(db, project, trolley, loc, line, when)
+    # 与 RFID 解析一致：新开一轮或向前推进到第 2 道及以后时补前置缺失
+    if line and tgt_idx >= 1 and (advancing or restarted):
+        reissue_missing_procs(db, project, trolley, loc, line, tgt_idx, when, test=test)
     loc.line_code = line.code
     loc.line_name = line.name
     loc.proc_code = proc.code

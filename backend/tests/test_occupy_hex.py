@@ -209,6 +209,28 @@ class OccupyHexTests(unittest.TestCase):
             seen = seen.replace(tzinfo=timezone.utc)
         self.assertEqual(seen, t0 + timedelta(seconds=2))
 
+    def test_restart_onto_second_proc_reissues_prior(self):
+        """从后道回到第 2 道开新轮时，应立刻补发第 1 道（此前只在 advancing 时补发）。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        # 先落到末道
+        self._place(t1, proc_i=2, area_i=0, make_push=True)
+        # 再识别第 2 道区域 EPC（A21 = 第 3 个 EPC）
+        epc_g2 = "E2806894000040E1ECCC8C03"
+        when = _now() + timedelta(hours=1)
+        apply_report(self.db, p, "R1", "", [epc_g2], when, None)
+        pushes = self.db.scalars(
+            select(PushRecord)
+            .where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+            .order_by(PushRecord.id.asc())
+        ).all()
+        kinds = [(r.proc_code, r.kind) for r in pushes]
+        self.assertIn(("G1", "连续补发"), kinds)
+        self.assertIn(("G2", "实时上报"), kinds)
+        loc = loc_of(self.db, p, t1)
+        self.assertEqual(loc.proc_code, "G2")
+        self.assertEqual(loc.area_code, "A21")
+
     def test_retain_same_place_does_not_refresh_identify_time(self):
         """MQTT retain/回补同位置时不应把识别时间刷成服务器同一秒。"""
         p = self.project

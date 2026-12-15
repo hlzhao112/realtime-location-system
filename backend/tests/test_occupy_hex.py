@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db import Base
 from app.engine.parse import apply_report, should_write_raw
-from app.engine.runtime import add_calendar_months, apply_place, asset_details, batch_repush_ids, cleanup_retention, loc_of
+from app.engine.runtime import add_calendar_months, apply_place, asset_details, batch_repush_ids, cleanup_retention, list_pushes, loc_of
 from app.models import Area, Epc, Line, Procedure, Project, PushRecord, RawReport, TagNo, Trolley
 
 
@@ -209,6 +209,94 @@ class OccupyHexTests(unittest.TestCase):
             seen = seen.replace(tzinfo=timezone.utc)
         self.assertEqual(seen, t0 + timedelta(seconds=2))
 
+    def test_backward_to_second_reissue_uses_last_manual_plus_gap(self):
+        """混凝土 → 张拉 → 拖回蒸养：补发混凝土第一条 = 张拉 + 10s。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        t_first = _now()
+        t_third = t_first + timedelta(seconds=33)
+        t_second = t_first + timedelta(seconds=58)
+        for proc_i, when in ((0, t_first), (2, t_third), (1, t_second)):
+            line = self._reload()
+            apply_place(
+                self.db,
+                p,
+                t1,
+                line,
+                line.procedures[proc_i],
+                line.procedures[proc_i].areas[0],
+                source="manual",
+                kind="手动拖拽",
+                test=False,
+                sport_state="still",
+                identify_time=when,
+                make_push=True,
+            )
+        reissues = [
+            r
+            for r in self.db.scalars(
+                select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+            ).all()
+            if r.proc_code == "G1" and r.kind == "连续补发"
+        ]
+        times = []
+        for r in reissues:
+            t = r.identify_time
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=timezone.utc)
+            times.append(t)
+        times.sort()
+        later = [t for t in times if t >= t_third]
+        self.assertGreaterEqual(len(later), 2, times)
+        self.assertEqual(later[0], t_third + timedelta(seconds=10))
+        self.assertEqual(later[-1], t_second - timedelta(seconds=10))
+
+    def test_advance_to_third_does_not_repeat_first_reissue(self):
+        """手动拖到第 2 道会补第 1 道；再拖到第 3 道不应把第 1 道再补一遍。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        t0 = _now()
+        line = self._reload()
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line,
+            line.procedures[1],
+            line.procedures[1].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t0,
+            make_push=True,
+        )
+        line = self._reload()
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line,
+            line.procedures[2],
+            line.procedures[2].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t0 + timedelta(seconds=30),
+            make_push=True,
+        )
+        pushes = self.db.scalars(
+            select(PushRecord)
+            .where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+            .order_by(PushRecord.id.asc())
+        ).all()
+        kinds = [(r.proc_code, r.kind) for r in pushes]
+        reissue_g1 = [r for r in pushes if r.proc_code == "G1" and r.kind == "连续补发"]
+        self.assertEqual(len(reissue_g1), 4, kinds)
+        self.assertIn(("G2", "手动拖拽"), kinds)
+        self.assertIn(("G3", "手动拖拽"), kinds)
+
     def test_restart_onto_second_proc_reissues_prior(self):
         """从后道回到第 2 道开新轮时，应立刻补发第 1 道（此前只在 advancing 时补发）。"""
         p = self.project
@@ -245,6 +333,40 @@ class OccupyHexTests(unittest.TestCase):
         if seen.tzinfo is None:
             seen = seen.replace(tzinfo=timezone.utc)
         self.assertEqual(seen, t0)
+
+    def test_list_pushes_orders_by_identify_time_desc(self):
+        """推送记录按识别时间倒序，最近的在最上面；时间相同再按 id 倒序。"""
+        p = self.project
+        t0 = _now()
+        older = PushRecord(
+            project_id=p.id,
+            trolley_tz="TZ1",
+            seat_name="台座1",
+            identify_time=t0,
+            payload={},
+            status="success",
+        )
+        newer = PushRecord(
+            project_id=p.id,
+            trolley_tz="TZ1",
+            seat_name="台座1",
+            identify_time=t0 + timedelta(seconds=20),
+            payload={},
+            status="success",
+        )
+        backdated = PushRecord(
+            project_id=p.id,
+            trolley_tz="TZ1",
+            seat_name="台座1",
+            identify_time=t0 + timedelta(seconds=10),
+            payload={},
+            status="success",
+        )
+        self.db.add_all([older, newer, backdated])
+        self.db.flush()
+        rows, total = list_pushes(self.db, p, paginate=False)
+        self.assertEqual(total, 3)
+        self.assertEqual([r.id for r in rows], [newer.id, backdated.id, older.id])
 
     def test_calendar_month_cleanup(self):
         p = self.project

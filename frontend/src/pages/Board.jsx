@@ -574,7 +574,7 @@ export default function Board({ project, toast, startWizard }) {
       {assetsOpen ? null : <>
       <div className="mt24">
         <div className="sec-h">推送记录（历史推送数据）</div>
-        <p className="sec-t">发往客户接口的全量记录：查看报文、修改（来源→手动并触发推送）、单条 P2 推送、导出 Excel。</p>
+        <p className="sec-t">发往客户接口的全量记录，按识别时间倒序。可查看报文、修改（来源→手动并触发推送）、单条 P2 推送、导出 Excel。</p>
       </div>
       <div className="toolbar">
         <input className="search" placeholder="搜索工序 / 台车 / 产线 / 区域 / 状态" value={qRec} onChange={(e) => { setQRec(e.target.value); setPage(1); }} />

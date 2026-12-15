@@ -155,10 +155,10 @@ def apply_report(
     from .runtime import (
         begin_production,
         ensure_cycle_start,
+        find_area,
         find_line,
         find_proc_named,
         mark_real_proc_visit,
-        proc_index,
         production_restart,
         reissue_missing_procs,
         resolve_area,
@@ -280,9 +280,6 @@ def apply_report(
 
     line = find_line(project, ctx.line_code)
     proc = find_proc_named(line, ctx.proc_code, hit.proc_name) if line else None
-    tgt_idx = proc_index(line, ctx.proc_code, hit.proc_name) if line else -1
-    cur_idx = proc_index(line, loc.proc_code, loc.proc_name) if line and loc.proc_code else -1
-    advancing = tgt_idx >= 0 and (cur_idx < 0 or tgt_idx > cur_idx)
     same_place = bool(
         loc.area_code
         and not loc.unassigned
@@ -298,9 +295,11 @@ def apply_report(
     elif line:
         ensure_cycle_start(db, project, trolley, loc, line, when)
 
-    # 向前推进，或新开一轮且落在第 2 道及以后：立刻补前置缺失
-    if line and tgt_idx >= 1 and (advancing or restarted):
-        reissue_missing_procs(db, project, trolley, loc, line, tgt_idx, when, test=test)
+    if line and proc:
+        area = find_area(proc, ctx.area_code)
+        reissue_missing_procs(
+            db, project, trolley, loc, line, proc, area, when, test=test, restarted=restarted
+        )
 
     # retain/回补同位置：不刷新识别时间，避免服务重启后全场台座被刷成同一秒
     keep_identify = bool(same_place and not refresh_seen and getattr(loc, "identify_time", None))

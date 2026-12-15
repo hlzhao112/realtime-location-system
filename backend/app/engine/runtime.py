@@ -415,52 +415,83 @@ def last_proc_push_time(
     return aware(found) if found else None
 
 
-def _plan_reissue_pair_times(
-    left: datetime,
-    right: datetime,
-    after_sec: int,
-    before_sec: int,
-    count: int,
-) -> list[tuple[datetime, datetime]]:
-    """按缺失工序数分配补发时间（进入后道时触发，后道本身走实时上报）。
+def last_trolley_push_time(
+    db: Session,
+    project: Project,
+    trolley: Trolley,
+    before: Optional[datetime] = None,
+    actual_only: bool = True,
+) -> Optional[datetime]:
+    """该台车最近一条推送的识别时间（不限工序、不限本轮）。"""
+    stmt = (
+        select(PushRecord.identify_time)
+        .where(
+            PushRecord.project_id == project.id,
+            PushRecord.trolley_tz == trolley.tz,
+            PushRecord.identify_time.is_not(None),
+        )
+        .order_by(PushRecord.identify_time.desc(), PushRecord.id.desc())
+    )
+    if actual_only:
+        stmt = stmt.where(PushRecord.kind != "连续补发")
+    if before is not None:
+        cut = aware(before).astimezone(timezone.utc).replace(tzinfo=None)
+        stmt = stmt.where(PushRecord.identify_time < cut)
+    found = db.scalar(stmt.limit(1))
+    return aware(found) if found else None
 
-    缺 1 道：2 条 = 上一道最后时间 + after，后道识别时间 − before。
-    缺 2 道：4 条 = 第一道首条 = 上一道 + after；第二道末条 = 后道 − before；
-                 中间两条（第一道第二条、第二道第一条）在首尾之间三等分均分。
-    缺 3 道及以上：不调用本函数（上层按现场错误直接跳过）。
 
-    若上一锚点缺失、或与下道基准重合/过近（例如本轮刚以 when 启动），
-    则相对下道基准向前合成足够窗口，避免多条补发时间被压成同一秒。
+def round_identify_time(dt: datetime) -> datetime:
+    """先算完整时间，再四舍五入到秒（0.5 秒进位）。"""
+    dt = aware(dt) or now_utc()
+    if dt.microsecond >= 500_000:
+        return dt.replace(microsecond=0) + timedelta(seconds=1)
+    return dt.replace(microsecond=0)
+
+
+def _times_strictly_increasing(times: list[datetime]) -> bool:
+    return all(times[i] < times[i + 1] for i in range(len(times) - 1))
+
+
+def plan_reissue_times(
+    t0: datetime,
+    t1: datetime,
+    n: int,
+    after_sec: int = 10,
+    before_sec: int = 10,
+) -> tuple[list[datetime], str]:
+    """按相邻两条实际数据 T0/T1，给 N 条补发排时间。
+
+    间隔 > after+before（默认 20 秒）：首 = T0+after，尾 = T1-before，中间均分。
+    间隔 ≤ 该阈值：整段均分成 N+1 段，落在分割点上。
+    取整后若顺序乱掉，改走全部均分；均分后仍有相同秒则原样返回（even_dup）。
     """
-    if count <= 0 or count >= 3:
-        return []
+    if n <= 0:
+        return [], "none"
+    t0 = aware(t0) or now_utc()
+    t1 = aware(t1) or now_utc()
     after_sec = max(0, int(after_sec))
     before_sec = max(0, int(before_sec))
-    right = aware(right) or now_utc()
-    left = aware(left)
-    # 至少要放下「+after」与「−before」；缺 2 道再留出两段中间间隔
-    min_gap = after_sec + before_sec
-    if count >= 2:
-        min_gap += max(after_sec + before_sec, 20)
-    min_gap = max(min_gap, (after_sec + before_sec) * count, 1)
-    if left is None or left >= right or (right - left).total_seconds() <= after_sec + before_sec:
-        left = right - timedelta(seconds=min_gap)
-    start = left + timedelta(seconds=after_sec)
-    end = right - timedelta(seconds=before_sec)
-    if start > end:
-        # 仍过窄时：相对终点按 after 间隔往前排，保证互不相同
-        step = max(after_sec, before_sec, 1)
-        pts = [end - timedelta(seconds=step * (2 * count - 1 - i)) for i in range(2 * count)]
-        return [(pts[2 * i], pts[2 * i + 1]) for i in range(count)]
-    if count == 1:
-        if start == end:
-            start = end - timedelta(seconds=max(after_sec, 1))
-        return [(start, end)]
-    # count == 2：首=上道后，尾=下道前，中间两条三等分均分
-    span = (end - start).total_seconds()
-    mid1 = start + timedelta(seconds=span / 3)
-    mid2 = start + timedelta(seconds=span * 2 / 3)
-    return [(start, mid1), (mid2, end)]
+    gap = (t1 - t0).total_seconds()
+    threshold = after_sec + before_sec
+
+    def even_times() -> list[datetime]:
+        span = (t1 - t0).total_seconds()
+        return [round_identify_time(t0 + timedelta(seconds=i * span / (n + 1))) for i in range(1, n + 1)]
+
+    if n >= 2 and gap > threshold:
+        first = t0 + timedelta(seconds=after_sec)
+        last = t1 - timedelta(seconds=before_sec)
+        span = (last - first).total_seconds()
+        raw = [first + timedelta(seconds=i * span / (n - 1)) for i in range(n)]
+        rounded = [round_identify_time(x) for x in raw]
+        if _times_strictly_increasing(rounded):
+            return rounded, "offset"
+
+    rounded = even_times()
+    if n > 1 and not _times_strictly_increasing(rounded):
+        return rounded, "even_dup"
+    return rounded, "even"
 
 
 def reissue_missing_procs(
@@ -469,123 +500,101 @@ def reissue_missing_procs(
     trolley: Trolley,
     loc: LatestLocation,
     line,
-    before_idx: int,
+    target_proc,
+    target_area,
     when: datetime,
     test: bool = False,
+    restarted: bool = False,
 ) -> list[str]:
-    """进入第 2 道及以后时，按缺失工序数补发：缺 1/2 道补数据，缺 3 道及以上视为现场错误不补。"""
-    procs = list(line.procedures) if line else []
-    if before_idx < 1 or not procs:
+    """两条实际数据之间若跳过区域，且跳过工序少于 3 道，则每个跳过区域补 2 条。"""
+    if not line or not target_proc:
         return []
-    visited = _seq_visited_set(loc)
-    reissue_map = _seq_reissue_map(loc)
-    after_sec = max(0, int(getattr(project, "reissue_after_sec", None) or 10))
-    before_sec = max(0, int(getattr(project, "reissue_before_sec", None) or 10))
-    when_aware = aware(when) or now_utc()
-    last_by_idx: dict[int, datetime] = {}
-    done: list[str] = []
-    to_fill: list[int] = []
-
-    def _cache_last(idx: int, proc) -> Optional[datetime]:
-        if idx in last_by_idx:
-            return last_by_idx[idx]
-        t = last_proc_push_time(db, project, trolley, loc, line, proc)
-        if t is not None:
-            last_by_idx[idx] = t
-        return t
-
-    for i in range(min(before_idx, len(procs))):
-        proc = procs[i]
-        key = proc_key(proc.code, proc.name)
-        if key in visited:
-            _cache_last(i, proc)
-            continue
-        if pushed_proc_this_production(db, project, trolley, loc, line, proc):
-            mark_real_proc_visit(loc, proc)
-            reissue_map = _seq_reissue_map(loc)
-            _cache_last(i, proc)
-            write_log(
-                db,
-                project.id,
-                "信息",
-                f"台车 {trolley.tz} 本轮生产已有 {line.name}·{proc.name} 的记录，不再补发",
-            )
-            continue
-        # 「连续补发上限」仅用于看板标红告警，达到后仍继续补发
-        if not (getattr(proc, "areas", None) or []):
-            continue
-        to_fill.append(i)
-
-    # 连续缺失分段：缺 3 道及以上整段不补；缺 1/2 道锚定上下工序时间
-    groups: list[list[int]] = []
-    for i in to_fill:
-        if groups and groups[-1][-1] + 1 == i:
-            groups[-1].append(i)
-        else:
-            groups.append([i])
-
-    planned: dict[int, tuple[datetime, datetime]] = {}
-    cycle_start = aware(getattr(loc, "cycle_started_at", None))
-    skip_fill: set[int] = set()
-    for group in groups:
-        if len(group) >= 3:
-            names = "、".join(procs[i].name for i in group)
-            write_log(
-                db,
-                project.id,
-                "信息",
-                f"台车 {trolley.tz} 连续缺失 {len(group)} 道工序（{names}），视为现场错误不补发",
-            )
-            skip_fill.update(group)
-            continue
-        first, last = group[0], group[-1]
-        if first > 0:
-            left = _cache_last(first - 1, procs[first - 1]) or cycle_start
-        else:
-            left = cycle_start
-        if left is None:
-            left = when_aware - timedelta(seconds=after_sec + before_sec + max(len(group), 1))
-        if last + 1 < before_idx:
-            right = _cache_last(last + 1, procs[last + 1]) or when_aware
-        else:
-            right = when_aware
-        for idx, pair in zip(
-            group,
-            _plan_reissue_pair_times(left, right, after_sec, before_sec, len(group)),
-        ):
-            planned[idx] = pair
-
-    for i in to_fill:
-        if i in skip_fill or i not in planned:
-            continue
-        proc = procs[i]
-        key = proc_key(proc.code, proc.name)
-        t1, t2 = planned[i]
-        count = int(reissue_map.get(key, 0)) + 1
-        reissue_map[key] = count
-        for area_row in getattr(proc, "areas", None) or []:
-            area_row.reissue_count = count
-        area = proc.areas[0]
-        snap = SimpleNamespace(
-            line_code=line.code,
-            line_name=line.name,
-            proc_code=proc.code,
-            proc_name=proc.name,
-            area_code=area.code,
-            area_name=area.name,
-        )
-        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", t1)
-        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", t2)
-        last_by_idx[i] = t2
-        touch_area_seen(area, t2, trolley.tz)
+    slots = line_area_slots(line)
+    if not slots:
+        return []
+    tgt_si = _slot_index(
+        slots,
+        target_proc.code,
+        target_proc.name,
+        getattr(target_area, "code", "") or "",
+    )
+    if tgt_si < 0:
+        return []
+    unassigned = bool(getattr(loc, "unassigned", False)) or not getattr(loc, "proc_code", None)
+    if restarted or unassigned:
+        cur_si = -1
+        cur_proc_idx = -1
+    else:
+        cur_si = _slot_index(slots, loc.proc_code, loc.proc_name, loc.area_code or "")
+        cur_proc_idx = proc_index(line, loc.proc_code, loc.proc_name)
+    if cur_si >= tgt_si:
+        return []
+    skipped = slots[cur_si + 1 : tgt_si]
+    if not skipped:
+        return []
+    tgt_proc_idx = proc_index(line, target_proc.code, target_proc.name)
+    proc_gap = max(0, tgt_proc_idx - cur_proc_idx - 1)
+    if proc_gap >= 3:
+        names = "、".join(dict.fromkeys(p.name for p, _a in skipped))
         write_log(
             db,
             project.id,
             "信息",
-            f"台车 {trolley.tz} 缺失工序自动补发：{line.name}·{proc.name}·{area.code}"
-            f"（连续补发×{count}，{fmt_local(t1)} / {fmt_local(t2)}）",
+            f"台车 {trolley.tz} 连续跳过 {proc_gap} 道工序（{names}），视为现场错误不补发",
         )
-        done.append(key)
+        return []
+
+    after_sec = max(0, int(getattr(project, "reissue_after_sec", None) or 10))
+    before_sec = max(0, int(getattr(project, "reissue_before_sec", None) or 10))
+    t1 = aware(when) or now_utc()
+    t0 = aware(getattr(loc, "identify_time", None)) if not unassigned else None
+    if t0 is None or t0 >= t1:
+        t0 = last_trolley_push_time(db, project, trolley, before=t1, actual_only=True)
+    if t0 is None:
+        t0 = aware(getattr(loc, "cycle_started_at", None))
+    if t0 is None:
+        t0 = t1
+
+    n = len(skipped) * 2
+    times, mode = plan_reissue_times(t0, t1, n, after_sec, before_sec)
+    if len(times) != n:
+        return []
+    if mode == "even_dup":
+        write_log(
+            db,
+            project.id,
+            "警告",
+            f"台车 {trolley.tz} 补发 {n} 条取整到秒后出现相同时间"
+            f"（T0={fmt_local(t0)}，T1={fmt_local(t1)}），未调整时间、未丢弃数据",
+        )
+
+    reissue_map = _seq_reissue_map(loc)
+    done: list[str] = []
+    for i, (proc, area) in enumerate(skipped):
+        t_a, t_b = times[2 * i], times[2 * i + 1]
+        key = proc_key(proc.code, proc.name)
+        count = int(reissue_map.get(key, 0)) + 1
+        reissue_map[key] = count
+        area.reissue_count = count
+        snap = SimpleNamespace(
+            line_code=line.code,
+            line_name=getattr(line, "name", "") or "",
+            proc_code=proc.code,
+            proc_name=proc.name,
+            area_code=area.code,
+            area_name=getattr(area, "name", "") or "",
+        )
+        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", t_a)
+        create_push(db, project, trolley, snap, "连续补发", "auto", test, "still", t_b)
+        touch_area_seen(area, t_b, trolley.tz)
+        write_log(
+            db,
+            project.id,
+            "信息",
+            f"台车 {trolley.tz} 缺失区域自动补发：{line.name}·{proc.name}·{area.code}"
+            f"（连续补发×{count}，{fmt_local(t_a)} / {fmt_local(t_b)}）",
+        )
+        done.append(f"{key}|{area.code}")
     loc.seq_reissue = reissue_map
     _sync_loc_reissue(loc)
     return done
@@ -984,18 +993,16 @@ def apply_place(
 ) -> LatestLocation:
     when = identify_time or now_utc()
     loc = loc_of(db, project, trolley)
-    tgt_idx = proc_index(line, proc.code, proc.name) if line else -1
-    cur_idx = proc_index(line, loc.proc_code, loc.proc_name) if line and loc.proc_code else -1
-    advancing = tgt_idx >= 0 and (cur_idx < 0 or tgt_idx > cur_idx)
     restarted = False
     if production_restart(loc, line, line.code, proc.code, proc.name):
         begin_production(loc, when)
         restarted = True
     else:
         ensure_cycle_start(db, project, trolley, loc, line, when)
-    # 与 RFID 解析一致：新开一轮或向前推进到第 2 道及以后时补前置缺失
-    if line and tgt_idx >= 1 and (advancing or restarted):
-        reissue_missing_procs(db, project, trolley, loc, line, tgt_idx, when, test=test)
+    if line:
+        reissue_missing_procs(
+            db, project, trolley, loc, line, proc, area, when, test=test, restarted=restarted
+        )
     loc.line_code = line.code
     loc.line_name = line.name
     loc.proc_code = proc.code
@@ -1578,7 +1585,7 @@ def list_pushes(
         stmt = stmt.where(PushRecord.identify_time >= start)
     if end is not None:
         stmt = stmt.where(PushRecord.identify_time <= end)
-    rows = db.scalars(stmt.order_by(PushRecord.id.desc())).all()
+    rows = db.scalars(stmt.order_by(PushRecord.identify_time.desc(), PushRecord.id.desc())).all()
     if q:
         key = q.lower()
         rows = [

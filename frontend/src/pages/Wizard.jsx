@@ -169,10 +169,10 @@ function Step1({ draft, setDraft }) {
           <Field label="连续补发上限" hint="达到后看板「连续补发」标红告警，但仍继续补发；真实识别后次数清零会恢复原样式。">
             <input className="input" type="number" value={c.resendMax} onChange={(e) => set("resendMax", e.target.value)} />
           </Field>
-          <Field label="补发·上一工序后（秒）" hint="相邻缺失工序补发第一条：时间 = 上一工序本轮最后一条推送时间 + 该秒数。默认 10 秒。">
+          <Field label="补发·上一实际后（秒）" hint="相邻两条实际数据间隔大于「前+后」秒时，整批补发第 1 条 = 上一条实际时间 + 该秒数。默认 10 秒。">
             <input className="input" type="number" min="0" value={c.reissueAfterSec ?? 10} onChange={(e) => set("reissueAfterSec", e.target.value)} />
           </Field>
-          <Field label="补发·后一工序前（秒）" hint="相邻缺失工序补发第二条：时间 = 后一工序基准识别时间 − 该秒数。默认 10 秒。">
+          <Field label="补发·下一实际前（秒）" hint="间隔较大时，整批补发最后一条 = 下一条实际时间 − 该秒数。间隔不超过两者之和则整段均分。默认 10 秒。">
             <input className="input" type="number" min="0" value={c.reissueBeforeSec ?? 10} onChange={(e) => set("reissueBeforeSec", e.target.value)} />
           </Field>
           <Field label="保持推送间隔（秒）" hint="按当前看板位置周期推送给客户的间隔。默认 600 秒（10 分钟）。">

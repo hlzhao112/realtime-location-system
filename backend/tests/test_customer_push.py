@@ -407,19 +407,86 @@ class TestSeqGuard(unittest.TestCase):
         blocked, _ = runtime.seq_guard_blocks(project, loc, "L2", "PX", "x")
         self.assertFalse(blocked)
 
+    def _fill_areas(self, procs, n=1):
+        for i, p in enumerate(procs):
+            p.areas = [
+                SimpleNamespace(code=f"A{i + 1}{j + 1}", name=f"{p.name}{j + 1}", reissue_count=0)
+                for j in range(n)
+            ]
+
+    def _project(self, after=10, before=10):
+        return SimpleNamespace(
+            id=1, resend_max=10, reissue_after_sec=after, reissue_before_sec=before, push_enabled=False, test_made=0
+        )
+
+    def test_plan_reissue_times_example_two_minutes(self):
+        from app.engine import runtime
+
+        t0 = datetime(2026, 1, 1, 10, 6, 20, tzinfo=timezone.utc)
+        t1 = datetime(2026, 1, 1, 10, 8, 20, tzinfo=timezone.utc)
+        times, mode = runtime.plan_reissue_times(t0, t1, 8)
+        self.assertEqual(mode, "offset")
+        expected = [
+            datetime(2026, 1, 1, 10, 6, 30, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 44, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 59, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 7, 13, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 7, 27, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 7, 41, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 7, 56, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 8, 10, tzinfo=timezone.utc),
+        ]
+        self.assertEqual(times, expected)
+
+    def test_plan_reissue_times_example_one_minute(self):
+        from app.engine import runtime
+
+        t0 = datetime(2026, 1, 1, 10, 6, 20, tzinfo=timezone.utc)
+        t1 = datetime(2026, 1, 1, 10, 7, 20, tzinfo=timezone.utc)
+        times, mode = runtime.plan_reissue_times(t0, t1, 8)
+        self.assertEqual(mode, "offset")
+        expected = [
+            datetime(2026, 1, 1, 10, 6, 30, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 36, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 41, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 47, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 53, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 6, 59, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 7, 4, tzinfo=timezone.utc),
+            datetime(2026, 1, 1, 10, 7, 10, tzinfo=timezone.utc),
+        ]
+        self.assertEqual(times, expected)
+
+    def test_plan_reissue_times_even_when_gap_le_20(self):
+        from app.engine import runtime
+
+        t0 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
+        t1 = datetime(2026, 1, 1, 10, 0, 20, tzinfo=timezone.utc)
+        times, mode = runtime.plan_reissue_times(t0, t1, 2)
+        self.assertEqual(mode, "even")
+        self.assertEqual(times[0], datetime(2026, 1, 1, 10, 0, 7, tzinfo=timezone.utc))
+        self.assertEqual(times[1], datetime(2026, 1, 1, 10, 0, 13, tzinfo=timezone.utc))
+
     def test_reissue_missing_before_second_proc(self):
         from app.engine import runtime
 
         line, procs = self._line()
-        for p in procs:
-            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
-        project = SimpleNamespace(
-            id=1, resend_max=10, reissue_after_sec=10, reissue_before_sec=10, push_enabled=False, test_made=0
-        )
+        self._fill_areas(procs)
+        project = self._project()
         trolley = SimpleNamespace(tz="TZ_1", name="t")
         cycle_start = datetime(2026, 5, 1, 8, 0, 0, tzinfo=timezone.utc)
         when = datetime(2026, 5, 1, 9, 0, 0, tzinfo=timezone.utc)
-        loc = SimpleNamespace(seq_visited=[], seq_reissue={}, reissue=0, cycle_started_at=cycle_start)
+        loc = SimpleNamespace(
+            seq_visited=[],
+            seq_reissue={},
+            reissue=0,
+            cycle_started_at=cycle_start,
+            unassigned=True,
+            proc_code="",
+            proc_name="",
+            area_code="",
+            identify_time=None,
+        )
         pushes = []
         db = Mock()
         db.scalar.return_value = None
@@ -432,9 +499,9 @@ class TestSeqGuard(unittest.TestCase):
             runtime, "write_log"
         ), patch.object(runtime, "touch_area_seen"):
             done = runtime.reissue_missing_procs(
-                db, project, trolley, loc, line, before_idx=1, when=when
+                db, project, trolley, loc, line, procs[1], procs[1].areas[0], when, restarted=True
             )
-        self.assertEqual(done, ["P1|一"])
+        self.assertEqual(done, ["P1|一|A11"])
         self.assertEqual(loc.seq_reissue["P1|一"], 1)
         self.assertEqual(procs[0].areas[0].reissue_count, 1)
         self.assertEqual(len(pushes), 2)
@@ -442,168 +509,186 @@ class TestSeqGuard(unittest.TestCase):
         self.assertEqual(pushes[0][3], cycle_start + timedelta(seconds=10))
         self.assertEqual(pushes[1][3], when - timedelta(seconds=10))
 
-    def test_reissue_pair_uses_prev_proc_last_time(self):
+    def test_reissue_skips_area_within_adjacent_procs(self):
+        """蒸养1 → 张拉2：工序相邻，仍补蒸养2 和张拉1。"""
         from app.engine import runtime
 
         line, procs = self._line()
-        for p in procs:
-            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
-        project = SimpleNamespace(
-            id=1, resend_max=10, reissue_after_sec=15, reissue_before_sec=20, push_enabled=False, test_made=0
-        )
+        self._fill_areas(procs, n=2)
+        project = self._project()
         trolley = SimpleNamespace(tz="TZ_1", name="t")
-        cycle_start = datetime(2026, 5, 1, 8, 0, 0, tzinfo=timezone.utc)
-        prev_last = datetime(2026, 5, 1, 8, 30, 0, tzinfo=timezone.utc)
-        when = datetime(2026, 5, 1, 10, 0, 0, tzinfo=timezone.utc)
-        loc = SimpleNamespace(seq_visited=["P1|一"], seq_reissue={}, reissue=0, cycle_started_at=cycle_start)
+        t0 = datetime(2026, 1, 1, 10, 6, 20, tzinfo=timezone.utc)
+        t1 = datetime(2026, 1, 1, 10, 8, 20, tzinfo=timezone.utc)
+        loc = SimpleNamespace(
+            seq_visited=["P2|二"],
+            seq_reissue={},
+            reissue=0,
+            cycle_started_at=t0,
+            unassigned=False,
+            proc_code="P2",
+            proc_name="二",
+            area_code="A21",
+            identify_time=t0,
+        )
         pushes = []
         db = Mock()
 
-        def fake_last(db, project, trolley, loc, line, proc):
-            if proc.code == "P1":
-                return prev_last
-            return None
-
         def fake_push(db, project, trolley, loc_like, kind, source, test, sport_state, identify_time, *args, **kwargs):
-            pushes.append((loc_like.proc_code, identify_time))
-            return SimpleNamespace(id=1)
-
-        with patch.object(runtime, "last_proc_push_time", side_effect=fake_last), patch.object(
-            runtime, "create_push", side_effect=fake_push
-        ), patch.object(runtime, "write_log"), patch.object(runtime, "touch_area_seen"):
-            done = runtime.reissue_missing_procs(
-                db, project, trolley, loc, line, before_idx=2, when=when
-            )
-        self.assertEqual(done, ["P2|二"])
-        self.assertEqual(len(pushes), 2)
-        self.assertEqual(pushes[0], ("P2", prev_last + timedelta(seconds=15)))
-        self.assertEqual(pushes[1], ("P2", when - timedelta(seconds=20)))
-
-    def test_reissue_multi_missing_keeps_anchor_gaps(self):
-        from app.engine import runtime
-
-        line, procs = self._line()
-        for p in procs:
-            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
-        project = SimpleNamespace(
-            id=1, resend_max=10, reissue_after_sec=10, reissue_before_sec=10, push_enabled=False, test_made=0
-        )
-        trolley = SimpleNamespace(tz="TZ_1", name="t")
-        cycle_start = datetime(2026, 5, 1, 8, 0, 0, tzinfo=timezone.utc)
-        prev_last = datetime(2026, 5, 1, 8, 0, 0, tzinfo=timezone.utc)
-        when = datetime(2026, 5, 1, 9, 0, 0, tzinfo=timezone.utc)
-        loc = SimpleNamespace(seq_visited=["P1|一"], seq_reissue={}, reissue=0, cycle_started_at=cycle_start)
-        pushes = []
-        db = Mock()
-
-        def fake_last(db, project, trolley, loc, line, proc):
-            if proc.code == "P1":
-                return prev_last
-            return None
-
-        def fake_push(db, project, trolley, loc_like, kind, source, test, sport_state, identify_time, *args, **kwargs):
-            pushes.append((loc_like.proc_code, identify_time))
-            return SimpleNamespace(id=1)
-
-        with patch.object(runtime, "last_proc_push_time", side_effect=fake_last), patch.object(
-            runtime, "create_push", side_effect=fake_push
-        ), patch.object(runtime, "write_log"), patch.object(runtime, "touch_area_seen"):
-            done = runtime.reissue_missing_procs(
-                db, project, trolley, loc, line, before_idx=3, when=when
-            )
-        self.assertEqual(done, ["P2|二", "P3|三"])
-        self.assertEqual(len(pushes), 4)
-        start = prev_last + timedelta(seconds=10)
-        end = when - timedelta(seconds=10)
-        span = (end - start).total_seconds()
-        self.assertEqual(pushes[0], ("P2", start))
-        self.assertEqual(pushes[1], ("P2", start + timedelta(seconds=span / 3)))
-        self.assertEqual(pushes[2], ("P3", start + timedelta(seconds=span * 2 / 3)))
-        self.assertEqual(pushes[3], ("P3", end))
-
-    def test_reissue_skips_when_three_missing(self):
-        from app.engine import runtime
-
-        line, procs = self._line()
-        for p in procs:
-            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
-        project = SimpleNamespace(
-            id=1, resend_max=10, reissue_after_sec=10, reissue_before_sec=10, push_enabled=False, test_made=0
-        )
-        trolley = SimpleNamespace(tz="TZ_1", name="t")
-        loc = SimpleNamespace(seq_visited=[], seq_reissue={}, reissue=0, cycle_started_at=datetime.now(timezone.utc))
-        db = Mock()
-        db.scalar.return_value = None
-        with patch.object(runtime, "create_push") as push, patch.object(runtime, "write_log"), patch.object(
-            runtime, "touch_area_seen"
-        ):
-            done = runtime.reissue_missing_procs(
-                db, project, trolley, loc, line, before_idx=3, when=datetime.now(timezone.utc)
-            )
-        self.assertEqual(done, [])
-        push.assert_not_called()
-
-    def test_reissue_times_differ_when_cycle_starts_at_when(self):
-        """本轮起点与进入时间相同（新开轮次直接跳到后道）时，补发时间不能全压成同一秒。"""
-        from app.engine import runtime
-
-        line, procs = self._line()
-        for p in procs:
-            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
-        project = SimpleNamespace(
-            id=1, resend_max=10, reissue_after_sec=10, reissue_before_sec=10, push_enabled=False, test_made=0
-        )
-        trolley = SimpleNamespace(tz="TZ_1", name="t")
-        when = datetime(2026, 12, 8, 8, 19, 25, 939031, tzinfo=timezone.utc)
-        loc = SimpleNamespace(seq_visited=[], seq_reissue={}, reissue=0, cycle_started_at=when)
-        pushes = []
-        db = Mock()
-        db.scalar.return_value = None
-
-        def fake_push(db, project, trolley, loc_like, kind, source, test, sport_state, identify_time, *args, **kwargs):
-            pushes.append((loc_like.proc_code, identify_time))
+            pushes.append((loc_like.proc_code, loc_like.area_code, identify_time))
             return SimpleNamespace(id=1)
 
         with patch.object(runtime, "create_push", side_effect=fake_push), patch.object(
             runtime, "write_log"
         ), patch.object(runtime, "touch_area_seen"):
             done = runtime.reissue_missing_procs(
-                db, project, trolley, loc, line, before_idx=2, when=when
+                db, project, trolley, loc, line, procs[2], procs[2].areas[1], t1
             )
-        self.assertEqual(done, ["P1|一", "P2|二"])
+        self.assertEqual(done, ["P2|二|A22", "P3|三|A31"])
         self.assertEqual(len(pushes), 4)
-        times = [t for _, t in pushes]
-        self.assertEqual(times[-1], when - timedelta(seconds=10))
-        self.assertEqual(len(set(times)), 4)
-        self.assertTrue(all(times[i] < times[i + 1] for i in range(3)), times)
+        self.assertEqual([p[:2] for p in pushes], [("P2", "A22"), ("P2", "A22"), ("P3", "A31"), ("P3", "A31")])
+        self.assertEqual(pushes[0][2], t0 + timedelta(seconds=10))
+        self.assertEqual(pushes[-1][2], t1 - timedelta(seconds=10))
 
-    def test_this_production_existing_push_is_not_reissued(self):
+    def test_reissue_each_skipped_area_twice_for_two_procs(self):
+        """缺 2 道、每道 2 区：补 8 条，顺序工序→区域→第1/2条。"""
         from app.engine import runtime
 
         line, procs = self._line()
-        for p in procs:
-            p.areas = [SimpleNamespace(code=f"A_{p.code}", name=p.name, reissue_count=0)]
-        project = SimpleNamespace(
-            id=1, resend_max=10, reissue_after_sec=10, reissue_before_sec=10, push_enabled=False, test_made=0
+        self._fill_areas(procs, n=2)
+        project = self._project()
+        trolley = SimpleNamespace(tz="TZ_1", name="t")
+        t0 = datetime(2026, 1, 1, 10, 6, 20, tzinfo=timezone.utc)
+        t1 = datetime(2026, 1, 1, 10, 8, 20, tzinfo=timezone.utc)
+        loc = SimpleNamespace(
+            seq_visited=["P1|一"],
+            seq_reissue={},
+            reissue=0,
+            cycle_started_at=t0,
+            unassigned=False,
+            proc_code="P1",
+            proc_name="一",
+            area_code="A12",
+            identify_time=t0,
         )
+        pushes = []
+        db = Mock()
+
+        def fake_push(db, project, trolley, loc_like, kind, source, test, sport_state, identify_time, *args, **kwargs):
+            pushes.append((loc_like.proc_code, loc_like.area_code, identify_time))
+            return SimpleNamespace(id=1)
+
+        with patch.object(runtime, "create_push", side_effect=fake_push), patch.object(
+            runtime, "write_log"
+        ), patch.object(runtime, "touch_area_seen"):
+            done = runtime.reissue_missing_procs(
+                db, project, trolley, loc, line, procs[3], procs[3].areas[0], t1
+            )
+        self.assertEqual(
+            done, ["P2|二|A21", "P2|二|A22", "P3|三|A31", "P3|三|A32"]
+        )
+        self.assertEqual(len(pushes), 8)
+        times, _mode = runtime.plan_reissue_times(t0, t1, 8)
+        self.assertEqual([p[2] for p in pushes], times)
+
+    def test_reissue_skips_when_three_missing(self):
+        from app.engine import runtime
+
+        line, procs = self._line()
+        self._fill_areas(procs)
+        project = self._project()
         trolley = SimpleNamespace(tz="TZ_1", name="t")
         loc = SimpleNamespace(
             seq_visited=[],
             seq_reissue={},
             reissue=0,
-            cycle_started_at=datetime.now(timezone.utc) - timedelta(hours=5),
+            cycle_started_at=datetime.now(timezone.utc),
+            unassigned=True,
+            proc_code="",
+            proc_name="",
+            area_code="",
+            identify_time=None,
         )
         db = Mock()
-        db.scalar.return_value = datetime.now(timezone.utc) - timedelta(hours=1)
+        db.scalar.return_value = None
         with patch.object(runtime, "create_push") as push, patch.object(runtime, "write_log"), patch.object(
             runtime, "touch_area_seen"
         ):
             done = runtime.reissue_missing_procs(
-                db, project, trolley, loc, line, before_idx=2, when=datetime.now(timezone.utc)
+                db, project, trolley, loc, line, procs[3], procs[3].areas[0], datetime.now(timezone.utc), restarted=True
             )
         self.assertEqual(done, [])
         push.assert_not_called()
-        self.assertIn("P1|一", loc.seq_visited)
+
+    def test_reissue_first_time_is_last_push_plus_after_sec(self):
+        """从后道拖回第 2 道时，补发第 1 道第一条 = 上一手实际 + after_sec。"""
+        from app.engine import runtime
+
+        line, procs = self._line()
+        self._fill_areas(procs)
+        project = self._project()
+        trolley = SimpleNamespace(tz="TZ_1", name="t")
+        prev_manual = datetime(2026, 12, 15, 12, 58, 6, tzinfo=timezone.utc)
+        when = datetime(2026, 12, 15, 12, 58, 31, tzinfo=timezone.utc)
+        loc = SimpleNamespace(
+            seq_visited=[],
+            seq_reissue={},
+            reissue=0,
+            cycle_started_at=when,
+            unassigned=False,
+            proc_code="P4",
+            proc_name="四",
+            area_code="A41",
+            identify_time=prev_manual,
+        )
+        pushes = []
+        db = Mock()
+        db.scalar.return_value = None
+
+        def fake_push(db, project, trolley, loc_like, kind, source, test, sport_state, identify_time, *args, **kwargs):
+            pushes.append(identify_time)
+            return SimpleNamespace(id=1)
+
+        with patch.object(runtime, "create_push", side_effect=fake_push), patch.object(
+            runtime, "write_log"
+        ), patch.object(runtime, "touch_area_seen"):
+            done = runtime.reissue_missing_procs(
+                db, project, trolley, loc, line, procs[1], procs[1].areas[0], when, restarted=True
+            )
+        self.assertEqual(done, ["P1|一|A11"])
+        self.assertEqual(pushes[0], prev_manual + timedelta(seconds=10))
+        self.assertEqual(pushes[1], when - timedelta(seconds=10))
+
+    def test_already_reissued_proc_not_filled_again_when_advancing(self):
+        """拖到第 2 道补过第 1 道后，再进第 3 道不应把第 1 道再补一遍。"""
+        from app.engine import runtime
+
+        line, procs = self._line()
+        self._fill_areas(procs)
+        project = self._project()
+        trolley = SimpleNamespace(tz="TZ_1", name="t")
+        when = datetime(2026, 12, 15, 12, 49, 50, tzinfo=timezone.utc)
+        loc = SimpleNamespace(
+            seq_visited=["P2|二"],
+            seq_reissue={"P1|一": 1},
+            reissue=1,
+            cycle_started_at=datetime(2026, 12, 15, 12, 49, 22, tzinfo=timezone.utc),
+            unassigned=False,
+            proc_code="P2",
+            proc_name="二",
+            area_code="A21",
+            identify_time=when - timedelta(seconds=28),
+        )
+        db = Mock()
+        db.scalar.return_value = None
+        with patch.object(runtime, "create_push") as push, patch.object(runtime, "write_log"), patch.object(
+            runtime, "touch_area_seen"
+        ):
+            done = runtime.reissue_missing_procs(
+                db, project, trolley, loc, line, procs[2], procs[2].areas[0], when
+            )
+        self.assertEqual(done, [])
+        push.assert_not_called()
+        self.assertEqual(loc.seq_reissue.get("P1|一"), 1)
 
     def test_new_production_starts_when_process_goes_backward(self):
         from app.engine import runtime

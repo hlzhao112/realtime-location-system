@@ -308,14 +308,16 @@ class LocationOut(BaseModel):
 
 class RuntimePatchIn(BaseModel):
     push: Optional[bool] = None
+    reissue: Optional[bool] = None
     monitor: Optional[bool] = None
     testFast: Optional[bool] = None
 
 
 class PlaceIn(BaseModel):
-    lineCode: str
-    procCode: str
-    areaCode: str = ""
+    lineCode: Optional[str] = ""
+    procCode: Optional[str] = ""
+    areaCode: Optional[str] = ""
+    unassigned: bool = False
 
 
 class PushEditIn(BaseModel):

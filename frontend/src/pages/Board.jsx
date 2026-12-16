@@ -358,6 +358,32 @@ export default function Board({ project, toast, startWizard }) {
     };
   }
 
+  function dropOnUnassigned(line) {
+    return {
+      onDragOver: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.add("dragover"); },
+      onDragLeave: (e) => e.currentTarget.classList.remove("dragover"),
+      onDrop: async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.classList.remove("dragover");
+        const tz = e.dataTransfer.getData("text/tz");
+        if (!tz) return;
+        try {
+          await api.placeTrolley(pid, tz, {
+            lineCode: line.id,
+            procCode: "",
+            areaCode: "",
+            unassigned: true,
+          });
+          await load();
+          toast(`${tz} 已拖回 ${line.name}·未分配（来源→手动，未推送客户）`, "手动干预");
+        } catch (err) {
+          toast(err.message);
+        }
+      },
+    };
+  }
+
   async function viewPayload(id) {
     try {
       const data = await api.pushPayload(pid, id);
@@ -432,6 +458,8 @@ export default function Board({ project, toast, startWizard }) {
         <div className="row wrap">
           <span className={"tag " + (board?.push ? "ok" : "err")}>{board?.push ? "● 自动推送运行中" : "● 自动推送已停止"}</span>
           <button className="btn sm" onClick={() => run(() => api.runtime(pid, { push: !board?.push }), board?.push ? "自动推送已停止，期间数据将积压待批量补推" : "自动推送已开启")}>{board?.push ? "停止推送" : "开启推送"}</button>
+          <span className={"tag " + ((board?.reissue !== false) ? "ok" : "err")}>{(board?.reissue !== false) ? "● 连续补发运行中" : "● 连续补发已关闭"}</span>
+          <button className="btn sm" onClick={() => run(() => api.runtime(pid, { reissue: !(board?.reissue !== false) }), (board?.reissue !== false) ? "连续补发已关闭，不再生成新的补发；已生成待发送记录仍按推送规则发送" : "连续补发已开启")}>{(board?.reissue !== false) ? "关闭补发" : "开启补发"}</button>
           <button className="btn sm" onClick={() => run(() => api.runtime(pid, { monitor: !board?.monitor }), board?.monitor ? "文件夹监测已停止" : "文件夹监测已启动")}>{board?.monitor ? "停止监测" : "启动监测"}</button>
           <button className="btn sm" onClick={() => {
             const now = new Date();
@@ -461,7 +489,7 @@ export default function Board({ project, toast, startWizard }) {
           }}>手动批量推送</button>
         </div>
       </div>
-      <p className="sec-sub">上方看板由最新位置驱动：绿色＝{offlineMin} 分钟内在线，灰色＝停留超时；hover 台车可看最后上报时间与停留时长。可拖拽台车卡片手动标位（来源→手动·手动拖拽并触发一次推送）。位置变化立刻 <b>实时上报</b>，停留期间再按间隔 <b>保持推送</b>。下方推送记录含 <b>实时上报</b> / <b>保持推送</b> / <b>连续补发</b> / <b>手动编辑 / 手动拖拽</b>。</p>
+      <p className="sec-sub">上方看板由最新位置驱动：绿色＝{offlineMin} 分钟内在线，灰色＝停留超时；hover 台车可看最后上报时间与停留时长。可拖拽台车卡片手动标位（来源→手动·手动拖拽并触发一次推送），也可拖回产线底部的 <b>未分配</b> 区。位置变化立刻 <b>实时上报</b>，停留期间再按间隔 <b>保持推送</b>。下方推送记录含 <b>实时上报</b> / <b>保持推送</b> / <b>连续补发</b> / <b>手动编辑 / 手动拖拽</b>。</p>
 
       {assetsOpen ? (
         <AssetDetails pid={pid} toast={toast} onClose={() => setAssetsOpen(false)} />
@@ -538,12 +566,12 @@ export default function Board({ project, toast, startWizard }) {
                       );
                     })}
                   </div>
-                  {un.length ? (
-                    <div className="unassigned">
-                      <span className="lb">未分配</span>
-                      {un.map((t) => <TzCard key={t.tz} t={t} resendMax={resendMax} />)}
-                    </div>
-                  ) : null}
+                  <div className="unassigned" title="将台车拖到此处可标为未分配" {...dropOnUnassigned(l)}>
+                    <span className="lb">未分配</span>
+                    {un.length ? un.map((t) => <TzCard key={t.tz} t={t} resendMax={resendMax} />) : (
+                      <span className="unassigned-hint">拖到此处标为未分配</span>
+                    )}
+                  </div>
                 </div>
               );
             })}

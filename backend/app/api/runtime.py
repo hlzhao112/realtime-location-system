@@ -82,8 +82,8 @@ def patch_runtime(pid: str, body: RuntimePatchIn, db: Session = Depends(get_db),
     p = _must(db, pid)
 
     def _do():
-        if body.push is not None or body.monitor is not None:
-            rt.set_flags(db, p, push=body.push, monitor=body.monitor)
+        if body.push is not None or body.reissue is not None or body.monitor is not None:
+            rt.set_flags(db, p, push=body.push, reissue=body.reissue, monitor=body.monitor)
         if body.testFast is not None:
             rt.set_test_speed(db, p, fast=body.testFast)
         return rt.board_payload(db, p)
@@ -94,7 +94,22 @@ def patch_runtime(pid: str, body: RuntimePatchIn, db: Session = Depends(get_db),
 @router.post("/{pid}/trolleys/{tz}/place")
 def place(pid: str, tz: str, body: PlaceIn, db: Session = Depends(get_db), _user: User = Depends(get_current_user)):
     p = _must(db, pid)
-    return _locked(db, lambda: rt.place_trolley(db, p, tz, body.lineCode, body.procCode, body.areaCode))
+    line_code = body.lineCode or ""
+    proc_code = body.procCode or ""
+    area_code = body.areaCode or ""
+    unassigned = bool(body.unassigned) or not proc_code.strip()
+    return _locked(
+        db,
+        lambda: rt.place_trolley(
+            db,
+            p,
+            tz,
+            line_code,
+            proc_code,
+            area_code,
+            unassigned=unassigned,
+        ),
+    )
 
 
 def _push_filters(
@@ -451,6 +466,13 @@ def export_raw(
         merge=merge,
         hide_unmatched=hideUnmatched,
     )
+    # 行数据已落到内存：释放本请求连接，避免生成 Excel 期间继续占着池
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+    db.expunge_all()
+    db.close()
     data = export_table(
         "台座原始数据",
         ["台车", "台座名称", "序号", "识别工序", "产品线", "区域", "识别时间", "Hex"],

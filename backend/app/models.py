@@ -61,6 +61,7 @@ class Project(Base):
     tpl_json: Mapped[str] = mapped_column(Text, default="")
     tpl_custom: Mapped[bool] = mapped_column(Boolean, default=False)
     push_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    reissue_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     monitor_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     test_on: Mapped[bool] = mapped_column(Boolean, default=False)
     test_fast: Mapped[bool] = mapped_column(Boolean, default=True)

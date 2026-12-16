@@ -154,14 +154,20 @@ def apply_report(
 ) -> dict:
     from .runtime import (
         begin_production,
+        close_previous_cycle_before_restart,
         ensure_cycle_start,
         find_area,
         find_line,
         find_proc_named,
+        fmt_local,
+        ignore_single_proc_rollback,
+        is_line_switch,
         mark_real_proc_visit,
         production_restart,
         reissue_missing_procs,
+        reissue_old_line_before_switch,
         resolve_area,
+        same_line_rollback_steps,
         seq_guard_blocks,
         touch_area_seen,
         update_seq_guard,
@@ -215,32 +221,6 @@ def apply_report(
         hit.proc_name,
     )
     if blocked:
-        # 本产线历史工序的真实识别：不跳转，但记真实访问并清零该工序连续补发
-        same_line = bool(loc and (hit.line_code or "") == (loc.line_code or ""))
-        hist_line = find_line(project, loc.line_code) if loc and same_line else None
-        hist_proc = (
-            find_proc_named(hist_line, hit.proc_code, hit.proc_name) if hist_line else None
-        )
-        cur_idx = proc_index(hist_line, loc.proc_code, loc.proc_name) if loc and hist_line else -1
-        tgt_idx = proc_index(hist_line, hit.proc_code, hit.proc_name) if hist_line else -1
-        if same_line and hist_proc is not None and cur_idx >= 0 and 0 <= tgt_idx < cur_idx:
-            mark_real_proc_visit(loc, hist_proc)
-            write_log(
-                db,
-                project.id,
-                "信息",
-                f"台车 {trolley.tz} 历史工序 {hit.proc_name} 收到真实数据：已清零连续补发，位置保持在 {loc.proc_name}",
-            )
-            db.flush()
-            return {
-                "ok": True,
-                "filled": True,
-                "reason": "seq_guard_real_fill",
-                "tz": trolley.tz,
-                "line": loc.line_code,
-                "proc": loc.proc_code,
-                "area": loc.area_code,
-            }
         write_log(db, project.id, "信息", f"台车 {trolley.tz} {reason}，保持当前位置不变")
         return {
             "ok": True,
@@ -251,6 +231,27 @@ def apply_report(
             "line": loc.line_code if loc else "",
             "proc": loc.proc_code if loc else "",
             "area": loc.area_code if loc else "",
+        }
+
+    # 同产线回退一道：忽略（以当前有效位置为基准；连续回退时仍看未被忽略的有效位置）
+    cur_line = find_line(project, loc.line_code) if loc else None
+    if cur_line and ignore_single_proc_rollback(
+        loc, cur_line, hit.line_code, hit.proc_code, hit.proc_name
+    ):
+        write_log(
+            db,
+            project.id,
+            "信息",
+            f"台车 {trolley.tz} 同产线回退一道（{loc.proc_name}→{hit.proc_name}），已忽略，位置保持不变",
+        )
+        return {
+            "ok": True,
+            "filtered": True,
+            "reason": "ignore_rollback_1",
+            "tz": trolley.tz,
+            "line": loc.line_code,
+            "proc": loc.proc_code,
+            "area": loc.area_code,
         }
 
     cn = movement_status(when)
@@ -289,17 +290,58 @@ def apply_report(
     )
 
     restarted = False
+    new_t0_floor = None
+    forced_new_times = None
+    send_delay = timedelta(0)
+    switching = is_line_switch(loc, ctx.line_code)
+    same_line_multi_rollback = (
+        not switching
+        and line is not None
+        and same_line_rollback_steps(loc, line, ctx.line_code, ctx.proc_code, hit.proc_name) >= 2
+    )
+    # 换产线或同产线回退≥2：先收尾上一轮（顺序保护拦截的换线不会走到这里）
+    if switching or same_line_multi_rollback:
+        old_line = find_line(project, loc.line_code)
+        if old_line and line and proc:
+            area = find_area(proc, ctx.area_code)
+            _fo, forced_new_times, new_t0_floor, send_delay = close_previous_cycle_before_restart(
+                db,
+                project,
+                trolley,
+                loc,
+                old_line,
+                line,
+                proc,
+                area,
+                when,
+                test=test,
+            )
+        elif old_line:
+            reissue_old_line_before_switch(db, project, trolley, loc, old_line, when, test=test)
     if line and production_restart(loc, line, ctx.line_code, ctx.proc_code, hit.proc_name):
-        begin_production(loc, when)
+        earliest = min(forced_new_times) if forced_new_times else None
+        begin_production(loc, when, earliest=earliest)
         restarted = True
     elif line:
         ensure_cycle_start(db, project, trolley, loc, line, when)
 
     if line and proc:
         area = find_area(proc, ctx.area_code)
-        reissue_missing_procs(
-            db, project, trolley, loc, line, proc, area, when, test=test, restarted=restarted
+        _done, miss_delay = reissue_missing_procs(
+            db,
+            project,
+            trolley,
+            loc,
+            line,
+            proc,
+            area,
+            when,
+            test=test,
+            restarted=restarted,
+            t0_floor=new_t0_floor,
+            forced_times=forced_new_times,
         )
+        send_delay = max(send_delay, miss_delay)
 
     # retain/回补同位置：不刷新识别时间，避免服务重启后全场台座被刷成同一秒
     keep_identify = bool(same_place and not refresh_seen and getattr(loc, "identify_time", None))
@@ -337,8 +379,17 @@ def apply_report(
             "seqGuard": bool(loc.seq_guard),
             "reissue": int(loc.reissue or 0),
         }
-    # 位置变化：立刻「实时上报」，后续停留由 keep_tick 周期上传。
-    after_location_updated(db, project, trolley, loc, ctx)
+    # 看板真实识别时间；客户侧可按补发窗口后移，保证 上一道→补发→本道 的识别时间序
+    push_when = identify_at + send_delay if send_delay.total_seconds() > 0 else identify_at
+    if send_delay.total_seconds() > 0:
+        write_log(
+            db,
+            project.id,
+            "信息",
+            f"台车 {trolley.tz} 补发窗口紧张：看板识别 {fmt_local(identify_at)}，"
+            f"客户侧实时上报 {fmt_local(push_when)}（延迟 {send_delay.total_seconds():.0f}s）",
+        )
+    after_location_updated(db, project, trolley, loc, ctx, push_identify_time=push_when)
     return {
         "ok": True,
         "tz": trolley.tz,

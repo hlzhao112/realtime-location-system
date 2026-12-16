@@ -37,10 +37,13 @@ def after_location_updated(
     trolley: Trolley,
     loc: LatestLocation,
     ctx: ParseContext,
+    push_identify_time: datetime | None = None,
 ) -> None:
     from .runtime import on_location_updated
 
-    on_location_updated(db, project, trolley, loc, test=ctx.test)
+    on_location_updated(
+        db, project, trolley, loc, test=ctx.test, push_identify_time=push_identify_time
+    )
 
 
 def persist_raw_extra(ctx: ParseContext) -> None:

@@ -153,6 +153,7 @@ def copy_project(pid: str, body: CopyIn, db: Session = Depends(get_db)):
         resend_max=src.resend_max,
         reissue_after_sec=int(getattr(src, "reissue_after_sec", 10) or 10),
         reissue_before_sec=int(getattr(src, "reissue_before_sec", 10) or 10),
+        reissue_enabled=bool(getattr(src, "reissue_enabled", True)),
         retry=src.retry,
         log_clean=src.log_clean,
         keep_sec=src.keep_sec or 600,

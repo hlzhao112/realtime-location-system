@@ -6,7 +6,16 @@ from sqlalchemy.orm import sessionmaker
 
 from app.db import Base
 from app.engine.parse import apply_report, should_write_raw
-from app.engine.runtime import add_calendar_months, apply_place, asset_details, batch_repush_ids, cleanup_retention, list_pushes, loc_of
+from app.engine.runtime import (
+    add_calendar_months,
+    apply_place,
+    asset_details,
+    batch_repush_ids,
+    cleanup_retention,
+    list_pushes,
+    loc_of,
+    place_trolley,
+)
 from app.models import Area, Epc, Line, Procedure, Project, PushRecord, RawReport, TagNo, Trolley
 
 
@@ -209,22 +218,48 @@ class OccupyHexTests(unittest.TestCase):
             seen = seen.replace(tzinfo=timezone.utc)
         self.assertEqual(seen, t0 + timedelta(seconds=2))
 
-    def test_backward_to_second_reissue_uses_last_manual_plus_gap(self):
-        """混凝土 → 张拉 → 拖回蒸养：补发混凝土第一条 = 张拉 + 10s。"""
+    def test_line_switch_reissue_times_do_not_overlap(self):
+        """换线：旧线尾部补发与新线开轮补发识别时间不得重叠（对齐 TZ_4829 场景）。"""
         p = self.project
+        p.reissue_after_sec = 10
+        p.reissue_before_sec = 10
+        self.db.flush()
+        # 第二条：L1 / L2，各 3 工序 × 1 区
+        line1 = self._reload()
+        line2 = Line(code="L2", name="2#线", sort_order=2, project_id=p.id)
+        self.db.add(line2)
+        self.db.flush()
+        for i, name in enumerate(("浇筑", "蒸养", "张拉"), start=1):
+            proc = Procedure(code=f"N{i}", name=name, sort_order=i, line_id=line2.id)
+            self.db.add(proc)
+            self.db.flush()
+            self.db.add(Area(code=f"B{i}1", name=f"{name}区", sort_order=1, procedure_id=proc.id))
+        self.db.flush()
         t1 = self.trolleys[0]
-        t_first = _now()
-        t_third = t_first + timedelta(seconds=33)
-        t_second = t_first + timedelta(seconds=58)
-        for proc_i, when in ((0, t_first), (2, t_third), (1, t_second)):
-            line = self._reload()
+        t_cast = _now()
+        t_mid = t_cast + timedelta(seconds=30)
+        t_last = t_cast + timedelta(seconds=54)
+        t_switch = t_cast + timedelta(seconds=111)  # ~57s after 张拉，对齐现场间隔
+        # 旧线走到第 3 道（末道前一），留下尾部第… 本 seed 只有 3 道，把 L1 的 G3 当「张拉」，无更尾部
+        # 改为：先在 L1 走到 G2，再造一条「假尾部」——扩展 L1 第 4 道压浆
+        line1 = self._reload()
+        proc4 = Procedure(code="G4", name="压浆", sort_order=4, line_id=line1.id)
+        self.db.add(proc4)
+        self.db.flush()
+        self.db.add(Area(code="A41", name="压浆区", sort_order=1, procedure_id=proc4.id))
+        self.db.commit()
+        p = self.db.get(Project, p.id)
+        line1 = self._reload()
+        # 浇筑 → 蒸养 → 张拉（留下压浆）
+        for proc_i, when in ((0, t_cast), (1, t_mid), (2, t_last)):
+            line1 = self._reload()
             apply_place(
                 self.db,
                 p,
                 t1,
-                line,
-                line.procedures[proc_i],
-                line.procedures[proc_i].areas[0],
+                line1,
+                line1.procedures[proc_i],
+                line1.procedures[proc_i].areas[0],
                 source="manual",
                 kind="手动拖拽",
                 test=False,
@@ -232,24 +267,187 @@ class OccupyHexTests(unittest.TestCase):
                 identify_time=when,
                 make_push=True,
             )
-        reissues = [
+        # 换到 L2 蒸养（跳过浇筑）
+        p = self.db.get(Project, p.id)
+        line2 = next(l for l in p.lines if l.code == "L2")
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line2,
+            line2.procedures[1],
+            line2.procedures[1].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t_switch,
+            make_push=True,
+        )
+        rows = self.db.scalars(
+            select(PushRecord)
+            .where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1", PushRecord.kind == "连续补发")
+            .order_by(PushRecord.identify_time.asc(), PushRecord.id.asc())
+        ).all()
+        # 换线当刻产生的：旧线压浆 + 新线浇筑
+        switch_reissues = [
             r
-            for r in self.db.scalars(
+            for r in rows
+            if (r.identify_time.replace(tzinfo=timezone.utc) if r.identify_time.tzinfo is None else r.identify_time)
+            >= t_last
+        ]
+        old_ys = [r for r in switch_reissues if r.line_code == "L1" and r.proc_code == "G4"]
+        new_cast = [r for r in switch_reissues if r.line_code == "L2" and r.proc_code == "N1"]
+        self.assertEqual(len(old_ys), 2, [(r.line_code, r.proc_code, r.identify_time) for r in switch_reissues])
+        self.assertEqual(len(new_cast), 2, [(r.line_code, r.proc_code, r.identify_time) for r in switch_reissues])
+
+        def _ts(r):
+            t = r.identify_time
+            return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t
+
+        old_times = sorted(_ts(r) for r in old_ys)
+        new_times = sorted(_ts(r) for r in new_cast)
+        self.assertLessEqual(old_times[-1], new_times[0])
+        self.assertNotEqual(old_times, new_times)
+
+    def test_manual_drag_to_unassigned(self):
+        """台车可从区域拖回未分配：清空落位，保留产线，不新增客户推送。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        self._place(t1, 0, 0, make_push=True)
+        n_before = len(
+            self.db.scalars(
                 select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
             ).all()
-            if r.proc_code == "G1" and r.kind == "连续补发"
-        ]
-        times = []
-        for r in reissues:
-            t = r.identify_time
-            if t.tzinfo is None:
-                t = t.replace(tzinfo=timezone.utc)
-            times.append(t)
-        times.sort()
-        later = [t for t in times if t >= t_third]
-        self.assertGreaterEqual(len(later), 2, times)
-        self.assertEqual(later[0], t_third + timedelta(seconds=10))
-        self.assertEqual(later[-1], t_second - timedelta(seconds=10))
+        )
+        out = place_trolley(self.db, p, t1.tz, "L1", "", "", unassigned=True)
+        self.assertTrue(out.get("unassigned"))
+        loc = loc_of(self.db, p, t1)
+        self.assertTrue(loc.unassigned)
+        self.assertEqual(loc.area_code, "")
+        self.assertEqual(loc.proc_code, "")
+        self.assertEqual(loc.line_code, "L1")
+        n_after = len(
+            self.db.scalars(
+                select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+            ).all()
+        )
+        self.assertEqual(n_after, n_before)
+
+    def test_rollback_one_step_is_ignored(self):
+        """第三道 → 第二道：回退一道，忽略，看板与推送保持第三道。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        t0 = _now()
+        self._place(t1, 2, 0, make_push=True)
+        loc_before = loc_of(self.db, p, t1)
+        self.assertEqual(loc_before.proc_code, "G3")
+        n_before = len(
+            self.db.scalars(
+                select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+            ).all()
+        )
+        line = self._reload()
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line,
+            line.procedures[1],
+            line.procedures[1].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t0 + timedelta(hours=1),
+            make_push=True,
+        )
+        loc = loc_of(self.db, p, t1)
+        self.assertEqual(loc.proc_code, "G3")
+        self.assertEqual(loc.area_code, "A31")
+        pushes = self.db.scalars(
+            select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+        ).all()
+        self.assertEqual(len(pushes), n_before)
+        self.assertFalse(any(r.proc_code == "G2" and r.kind == "手动拖拽" for r in pushes))
+
+    def test_rollback_two_steps_restarts_and_reissues_prior(self):
+        """第三道 → 第一道：回退两道，开新轮；落在首道无前置补发，看板更新并上报。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        t0 = _now()
+        self._place(t1, 2, 0, make_push=True)
+        n_before = len(
+            self.db.scalars(
+                select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+            ).all()
+        )
+        line = self._reload()
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line,
+            line.procedures[0],
+            line.procedures[0].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t0 + timedelta(hours=1),
+            make_push=True,
+        )
+        loc = loc_of(self.db, p, t1)
+        self.assertEqual(loc.proc_code, "G1")
+        self.assertEqual(loc.area_code, "A11")
+        pushes = self.db.scalars(
+            select(PushRecord).where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
+        ).all()
+        new_pushes = pushes[n_before:]
+        self.assertTrue(any(r.proc_code == "G1" and r.kind == "手动拖拽" for r in new_pushes))
+        # 落在首道首区，新一轮无跳过区域 → 本轮不应新增连续补发
+        self.assertFalse(any(r.kind == "连续补发" for r in new_pushes))
+
+    def test_continuous_ignore_then_two_step_restart(self):
+        """第三道→第二道忽略后，再识别第一道：按有效第三道→第一道开新轮。"""
+        p = self.project
+        t1 = self.trolleys[0]
+        t0 = _now()
+        self._place(t1, 2, 0, make_push=True)
+        line = self._reload()
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line,
+            line.procedures[1],
+            line.procedures[1].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t0 + timedelta(minutes=10),
+            make_push=True,
+        )
+        self.assertEqual(loc_of(self.db, p, t1).proc_code, "G3")
+        line = self._reload()
+        apply_place(
+            self.db,
+            p,
+            t1,
+            line,
+            line.procedures[0],
+            line.procedures[0].areas[0],
+            source="manual",
+            kind="手动拖拽",
+            test=False,
+            sport_state="still",
+            identify_time=t0 + timedelta(minutes=20),
+            make_push=True,
+        )
+        loc = loc_of(self.db, p, t1)
+        self.assertEqual(loc.proc_code, "G1")
+        self.assertEqual(loc.area_code, "A11")
 
     def test_advance_to_third_does_not_repeat_first_reissue(self):
         """手动拖到第 2 道会补第 1 道；再拖到第 3 道不应把第 1 道再补一遍。"""
@@ -297,27 +495,32 @@ class OccupyHexTests(unittest.TestCase):
         self.assertIn(("G2", "手动拖拽"), kinds)
         self.assertIn(("G3", "手动拖拽"), kinds)
 
-    def test_restart_onto_second_proc_reissues_prior(self):
-        """从后道回到第 2 道开新轮时，应立刻补发第 1 道（此前只在 advancing 时补发）。"""
+    def test_restart_onto_first_proc_via_mqtt(self):
+        """MQTT：末道回退到第 1 道（≥2 道）开新轮并更新位置；回退到第 2 道则忽略。"""
         p = self.project
         t1 = self.trolleys[0]
-        # 先落到末道
         self._place(t1, proc_i=2, area_i=0, make_push=True)
-        # 再识别第 2 道区域 EPC（A21 = 第 3 个 EPC）
+        # 回退一道到 G2：忽略
         epc_g2 = "E2806894000040E1ECCC8C03"
         when = _now() + timedelta(hours=1)
-        apply_report(self.db, p, "R1", "", [epc_g2], when, None)
+        out = apply_report(self.db, p, "R1", "", [epc_g2], when, None)
+        self.assertEqual(out.get("reason"), "ignore_rollback_1")
+        self.assertEqual(loc_of(self.db, p, t1).proc_code, "G3")
+        # 回退两道到 G1：开新轮
+        epc_g1 = "E2806894000040E1ECCC8C01"
+        out2 = apply_report(self.db, p, "R1", "", [epc_g1], when + timedelta(minutes=1), None)
+        self.assertNotEqual(out2.get("reason"), "ignore_rollback_1")
+        loc = loc_of(self.db, p, t1)
+        self.assertEqual(loc.proc_code, "G1")
+        self.assertEqual(loc.area_code, "A11")
         pushes = self.db.scalars(
             select(PushRecord)
             .where(PushRecord.project_id == p.id, PushRecord.trolley_tz == "TZ1")
             .order_by(PushRecord.id.asc())
         ).all()
         kinds = [(r.proc_code, r.kind) for r in pushes]
-        self.assertIn(("G1", "连续补发"), kinds)
-        self.assertIn(("G2", "实时上报"), kinds)
-        loc = loc_of(self.db, p, t1)
-        self.assertEqual(loc.proc_code, "G2")
-        self.assertEqual(loc.area_code, "A21")
+        self.assertIn(("G1", "实时上报"), kinds)
+        self.assertNotIn(("G2", "实时上报"), kinds)
 
     def test_retain_same_place_does_not_refresh_identify_time(self):
         """MQTT retain/回补同位置时不应把识别时间刷成服务器同一秒。"""

@@ -23,6 +23,7 @@ EXTRA = {
         ("inactive_days", "INTEGER DEFAULT 30"),
         ("reissue_after_sec", "INTEGER DEFAULT 10"),
         ("reissue_before_sec", "INTEGER DEFAULT 10"),
+        ("reissue_enabled", "BOOLEAN DEFAULT 1"),
     ],
     "latest_locations": [
         ("kind", "VARCHAR(32) DEFAULT '实时上报'"),

@@ -13,6 +13,7 @@ export default function Wizard({ draft, setDraft, mode, step, setStep, onCancel,
   const [busy, setBusy] = useState(false);
   const [imp, setImp] = useState(null);
   const [edit, setEdit] = useState(null);
+  const [posChoice, setPosChoice] = useState(null);
   const s1 = step1Done(draft);
   const s2 = step2Done(draft);
 
@@ -26,12 +27,17 @@ export default function Wizard({ draft, setDraft, mode, step, setStep, onCancel,
     setStep(n);
   }
 
-  async function finish(skipTpl) {
-    if (!s1) return go(1);
-    if (!s2) return go(2);
+  async function doSave(skipTpl, preserveLocations) {
     setBusy(true);
     try {
-      const body = toSaveBody(draft);
+      const extra =
+        mode === "edit"
+          ? {
+              preserveLocations: !!preserveLocations,
+              baseUpdatedAt: draft.updatedAt || null,
+            }
+          : {};
+      const body = toSaveBody(draft, extra);
       const saved = mode === "edit" ? await api.updateProject(draft.cfg.pid, body) : await api.createProject(body);
       if (skipTpl) toast("已跳过报文模板，按系统默认模板生效", "Step3");
       else toast(mode === "edit" ? "项目配置已保存" : `项目「${saved.name}」创建成功`, "完成");
@@ -41,7 +47,18 @@ export default function Wizard({ draft, setDraft, mode, step, setStep, onCancel,
       toast(e.message);
     } finally {
       setBusy(false);
+      setPosChoice(null);
     }
+  }
+
+  function finish(skipTpl) {
+    if (!s1) return go(1);
+    if (!s2) return go(2);
+    if (mode === "edit") {
+      setPosChoice({ skipTpl: !!skipTpl });
+      return;
+    }
+    doSave(skipTpl, false);
   }
 
   return (
@@ -69,6 +86,51 @@ export default function Wizard({ draft, setDraft, mode, step, setStep, onCancel,
         })}
       </div>
 
+      {posChoice && (
+        <Modal
+          title="更新表格后，如何处理原有位置？"
+          onClose={() => !busy && setPosChoice(null)}
+          foot={
+            <>
+              <button className="btn" disabled={busy} onClick={() => setPosChoice(null)}>取消</button>
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => doSave(posChoice.skipTpl, false)}
+              >
+                清空原有位置
+              </button>
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={() => doSave(posChoice.skipTpl, true)}
+              >
+                保留原有位置
+              </button>
+            </>
+          }
+        >
+          <div className="alert warn">
+            请在写入数据库前明确选择。关闭本窗口或点「取消」不会保存本次更新。
+          </div>
+          <div className="fieldset" style={{ marginBottom: 12 }}>
+            <div className="fh"><span className="t">清空原有位置</span></div>
+            <div className="fb">
+              沿用当前表格整表更新逻辑：重建位置映射与台车记录，看板当前位置会清空，区域上的最近识别/补发计数、标签 EPC 读取状态会随重建重置。
+              历史推送记录仍保留。不是删除整个项目或数据库。
+            </div>
+          </div>
+          <div className="fieldset">
+            <div className="fh"><span className="t">保留原有位置</span></div>
+            <div className="fb">
+              按台车 ID（tz）与区域业务键（产线 ID + 工序编码/名称 + 区域 ID）合并表格：能唯一匹配的台车继续显示在原区域；仅新增的台车/区域正常写入且不虚构位置。
+              若现有台车或其所在区域无法在新表中唯一对应，将提示原因并阻止保存。
+              <b>选择保留后，不会因本次表格更新立即向客户重新上报位置。</b>
+              后续正常上报、保持推送与补发仍按原规则运行。
+            </div>
+          </div>
+        </Modal>
+      )}
       {step === 1 && <Step1 draft={draft} setDraft={setDraft} />}
       {step === 2 && (
         <Step2

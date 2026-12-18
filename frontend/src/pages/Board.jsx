@@ -537,8 +537,8 @@ export default function Board({ project, toast, startWizard }) {
                                     <span
                                       className={"an-reissue" + (reissueOver ? " over" : reissueN > 0 ? " on" : "")}
                                       title={reissueOver
-                                        ? `该工序连续补发 ${reissueN} 次，已达上限 ${resendMax}（仍继续补发）`
-                                        : `该工序连续补发 ${reissueN} 次`}
+                                        ? `该区域连续补发 ${reissueN} 次，已达上限 ${resendMax}（仍继续补发）`
+                                        : `该区域连续补发 ${reissueN} 次`}
                                     >
                                       连续补发×{reissueN}
                                     </span>

@@ -47,7 +47,7 @@ def _integrity_msg(exc: IntegrityError) -> str:
     if "procedures" in raw or "uq_proc" in raw:
         return "该工序已存在"
     if "epcs" in raw or "uq_epc" in raw:
-        return "EPC 重复，请检查映射表"
+        return "EPC 重复，请检查映射表（同一 EPC 不能绑定多个标签）"
     if "trolleys" in raw:
         return "台车编号或读卡器 ID 重复"
     return "保存失败：存在重复数据"
@@ -102,8 +102,14 @@ def create_project(body: ProjectSaveIn, db: Session = Depends(get_db)):
     db.add(p)
     db.flush()
     try:
+        # 新建无原有位置；忽略 preserveLocations
+        if getattr(body, "preserveLocations", None):
+            body.preserveLocations = False
         apply_save(db, p, body)
         db.flush()
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(400, str(e)) from e
     except IntegrityError as e:
         db.rollback()
         raise HTTPException(400, _integrity_msg(e)) from e
@@ -124,12 +130,16 @@ def update_project(pid: str, body: ProjectSaveIn, db: Session = Depends(get_db))
     try:
         apply_save(db, p, body)
         db.flush()
+    except ValueError as e:
+        db.rollback()
+        raise HTTPException(400, str(e)) from e
     except IntegrityError as e:
         db.rollback()
         raise HTTPException(400, _integrity_msg(e)) from e
     p = load_project(db, pid)
     rebuild_project_cache(db, p.id)
-    write_log(db, p.id, "信息", f"整体流程编辑保存：{p.name}")
+    mode = "保留原有位置" if bool(getattr(body, "preserveLocations", None)) else "清空原有位置"
+    write_log(db, p.id, "信息", f"整体流程编辑保存（{mode}）：{p.name}")
     return to_out(db, p)
 
 

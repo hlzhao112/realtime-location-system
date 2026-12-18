@@ -339,8 +339,12 @@ def _sync_loc_reissue(loc: LatestLocation) -> None:
     loc.reissue = max(m.values()) if m else 0
 
 
-def mark_real_proc_visit(loc: LatestLocation, proc) -> None:
-    """真实业务识别命中该工序：记入已访问，并清零该工序连续补发次数。"""
+def mark_real_proc_visit(loc: LatestLocation, proc, area=None) -> None:
+    """真实业务识别命中：记入已访问工序；清零台车工序级补发 map；仅清零被识别区域的看板补发计数。
+
+    看板「连续补发×N」按区域独立（Area.reissue_count），不清同工序其它区域。
+    台车卡片「补发×N」仍用 loc.seq_reissue / loc.reissue（工序级、按台车）。
+    """
     if not proc:
         return
     key = proc_key(proc.code, proc.name)
@@ -353,7 +357,7 @@ def mark_real_proc_visit(loc: LatestLocation, proc) -> None:
         reissue_map.pop(key, None)
     loc.seq_reissue = reissue_map
     _sync_loc_reissue(loc)
-    for area in getattr(proc, "areas", None) or []:
+    if area is not None:
         area.reissue_count = 0
 
 
@@ -895,9 +899,12 @@ def _emit_reissue_area_pushes(
         if len(chunk) != need:
             break
         key = proc_key(proc.code, proc.name)
-        count = int(reissue_map.get(key, 0)) + 1
-        reissue_map[key] = count
-        area.reissue_count = count
+        # 台车卡片仍按工序累计（每区域一批次 +1）
+        trolley_count = int(reissue_map.get(key, 0)) + 1
+        reissue_map[key] = trolley_count
+        # 看板按区域独立累计：一批次（无论生成几条推送）只 +1，不影响其它区域
+        area_count = int(getattr(area, "reissue_count", 0) or 0) + 1
+        area.reissue_count = area_count
         snap = SimpleNamespace(
             line_code=line.code,
             line_name=getattr(line, "name", "") or "",
@@ -914,7 +921,7 @@ def _emit_reissue_area_pushes(
             project.id,
             "信息",
             f"台车 {trolley.tz} {log_prefix}：{line.name}·{proc.name}·{area.code}"
-            f"（连续补发×{count}，{' / '.join(fmt_local(t) for t in chunk)}）",
+            f"（区域连续补发×{area_count}，{' / '.join(fmt_local(t) for t in chunk)}）",
         )
         done.append(f"{key}|{area.code}")
     loc.seq_reissue = reissue_map
@@ -1853,7 +1860,7 @@ def apply_place(
         )
     if epc:
         loc.epc = pretty_epc(epc)
-    mark_real_proc_visit(loc, proc)
+    mark_real_proc_visit(loc, proc, area)
     update_seq_guard(loc, line, proc)
     touch_area_seen(area, when, trolley.tz)
     db.flush()
@@ -2601,10 +2608,7 @@ def board_payload(db: Session, project: Project) -> dict:
     area_seen = {}
     for line in project.lines:
         for proc in line.procedures:
-            # 工序级连续补发：取该工序下各区域最大值，保证每个区域都能显示
-            proc_reissue = 0
-            for area in proc.areas:
-                proc_reissue = max(proc_reissue, int(getattr(area, "reissue_count", None) or 0))
+            # 区域级连续补发：各区域独立展示 Area.reissue_count，不再取工序 max
             for area in proc.areas:
                 when = aware(getattr(area, "last_identify_time", None))
                 key = f"{line.code}|{proc.code}|{proc.name}|{area.code}"
@@ -2612,7 +2616,7 @@ def board_payload(db: Session, project: Project) -> dict:
                     "last": fmt_local(when) if when else "—",
                     "agoSec": max(0, int((now - when).total_seconds())) if when else None,
                     "tz": getattr(area, "last_tz", None) or "",
-                    "reissue": proc_reissue,
+                    "reissue": int(getattr(area, "reissue_count", None) or 0),
                 }
     procs = sum(len(l.procedures) for l in project.lines)
     areas = sum(len(pr.areas) for l in project.lines for pr in l.procedures)

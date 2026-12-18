@@ -134,6 +134,7 @@ class ProjectOut(BaseModel):
     online: int = 0
     ready: bool = False
     ingestTokenOnce: Optional[str] = None
+    updatedAt: Optional[datetime] = None
 
 
 class ProjectListItem(BaseModel):
@@ -177,6 +178,10 @@ class ProjectSaveIn(BaseModel):
     tagNos: dict[str, list[str]] = {}
     tpl: Optional[TemplateOut] = None
     push: Optional[bool] = None
+    # True=按业务键合并并保留台车当前位置；False/缺省=整表删建（原逻辑）
+    preserveLocations: Optional[bool] = None
+    # 打开编辑页时的项目 updatedAt，用于拒绝过期草稿覆盖
+    baseUpdatedAt: Optional[datetime] = None
 
 
 class CfgPatchIn(BaseModel):

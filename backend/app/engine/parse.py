@@ -361,12 +361,16 @@ def apply_report(
     loc.test = ctx.test
     loc.unassigned = False
     loc.identify_time = identify_at
-    mark_real_proc_visit(loc, proc)
+    area = None
+    if line and proc:
+        area = find_area(proc, ctx.area_code) or resolve_area(
+            project, ctx.line_code, ctx.proc_code, ctx.area_code, hit.proc_name
+        )
+    mark_real_proc_visit(loc, proc, area)
     update_seq_guard(loc, line, proc)
     db.flush()
     if same_place:
         # 位置未变：只刷新本地；客户侧统一由周期推送上报。
-        area = resolve_area(project, loc.line_code, loc.proc_code, loc.area_code, loc.proc_name)
         if refresh_seen:
             touch_area_seen(area, identify_at, trolley.tz)
         return {

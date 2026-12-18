@@ -134,7 +134,7 @@ export function step2Done(p) {
   return countAreas(p) > 0 && countEpcs(p) > 0 && (p.trolleys || []).length > 0;
 }
 
-export function toSaveBody(p) {
+export function toSaveBody(p, extra = {}) {
   const c = p.cfg || {};
   return {
     pid: c.pid,
@@ -165,6 +165,7 @@ export function toSaveBody(p) {
     tagNos: p.tagNos || {},
     tpl: p.tpl,
     push: p.push || false,
+    ...extra,
   };
 }
 
@@ -176,6 +177,7 @@ export function fromApi(p) {
     trolleys: p.trolleys || [],
     tagNos: p.tagNos || {},
     tpl: p.tpl,
+    updatedAt: p.updatedAt || null,
   };
 }
 

@@ -892,13 +892,16 @@ class TestSeqGuard(unittest.TestCase):
         from app.engine import runtime
 
         line, procs = self._line()
-        procs[0].areas = [SimpleNamespace(code="A1", reissue_count=3)]
+        a1 = SimpleNamespace(code="A1", reissue_count=3)
+        a2 = SimpleNamespace(code="A2", reissue_count=5)
+        procs[0].areas = [a1, a2]
         loc = SimpleNamespace(seq_visited=[], seq_reissue={"P1|一": 3}, reissue=3)
-        runtime.mark_real_proc_visit(loc, procs[0])
+        runtime.mark_real_proc_visit(loc, procs[0], a1)
         self.assertIn("P1|一", loc.seq_visited)
         self.assertNotIn("P1|一", loc.seq_reissue)
         self.assertEqual(loc.reissue, 0)
-        self.assertEqual(procs[0].areas[0].reissue_count, 0)
+        self.assertEqual(a1.reissue_count, 0)
+        self.assertEqual(a2.reissue_count, 5)
 
     def _switch_fixture(self, last_proc_i: int):
         """浇筑→蒸养→压浆→张拉，各 1 区；落在 last_proc_i。"""

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import Engine
+
+# 一次性数据迁移键：写入 schema_migrations 后不会再次执行
+MIG_AREA_REISSUE_COUNT_RESET_V1 = "area_reissue_count_reset_v1"
 
 EXTRA = {
     "projects": [
@@ -77,6 +82,62 @@ def migrate(engine: Engine) -> None:
         _migrate_test_adv_mode(conn, insp)
         _migrate_proc_unique(conn, insp)
         _migrate_default_templates(conn)
+        _ensure_schema_migrations(conn)
+        _migrate_area_reissue_count_reset_v1(conn, insp)
+
+
+def _ensure_schema_migrations(conn) -> None:
+    """记录已执行的一次性数据迁移，避免重启/重复部署再次跑。"""
+    conn.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                id VARCHAR(64) NOT NULL PRIMARY KEY,
+                applied_at TIMESTAMP NOT NULL
+            )
+            """
+        )
+    )
+
+
+def _migration_applied(conn, migration_id: str) -> bool:
+    row = conn.execute(
+        text("SELECT 1 AS ok FROM schema_migrations WHERE id = :id"),
+        {"id": migration_id},
+    ).fetchone()
+    return row is not None
+
+
+def _mark_migration(conn, migration_id: str) -> None:
+    conn.execute(
+        text(
+            "INSERT INTO schema_migrations (id, applied_at) VALUES (:id, :applied_at)"
+        ),
+        {
+            "id": migration_id,
+            "applied_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        },
+    )
+
+
+def _migrate_area_reissue_count_reset_v1(conn, insp) -> None:
+    """看板连续补发改为按区域统计时：一次性将 areas.reissue_count 全部清零。
+
+    只改区域计数字段；不碰 latest_locations / push_records / 台车当前位置。
+    以 schema_migrations.area_reissue_count_reset_v1 为幂等标记。
+    """
+    tables = set(insp.get_table_names())
+    if "areas" not in tables:
+        return
+    if _migration_applied(conn, MIG_AREA_REISSUE_COUNT_RESET_V1):
+        return
+    # 用当前连接重新取列，避免同一次 migrate 里刚 ADD COLUMN 时 inspect 缓存过期
+    cols = {c["name"] for c in inspect(conn).get_columns("areas")}
+    if "reissue_count" not in cols:
+        _mark_migration(conn, MIG_AREA_REISSUE_COUNT_RESET_V1)
+        return
+    conn.execute(text("UPDATE areas SET reissue_count = 0"))
+    _mark_migration(conn, MIG_AREA_REISSUE_COUNT_RESET_V1)
 
 
 def _migrate_test_adv_mode(conn, insp) -> None:
